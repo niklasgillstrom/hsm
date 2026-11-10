@@ -11,6 +11,14 @@ server:
 spring:
   application:
     name: hsm
+  web:
+    resources:
+      # hsm serves an API and no static files. Left at its default, Spring Boot
+      # maps /webjars/** to every WebJar on the class path, and the swagger-ui
+      # package that springdoc depends on was served there in every profile,
+      # whatever springdoc.swagger-ui.enabled says. In the dev profile springdoc
+      # serves the UI through its own handler.
+      add-mappings: false
 
 swish:
   limits:
@@ -52,6 +60,13 @@ swish:
     # whose BankID orders may authorise a request. Comma-separated; hyphens are
     # ignored. Empty refuses every request (fail-closed).
     allowed-relying-parties: ${SWISH_BANKID_ALLOWED_RELYING_PARTIES:}
+    # The BankID signature must be that of a signing order, not of an
+    # identification: clientInfo/funcId in the signed data must be "Signing"
+    # and the signatory's certificate must assert the nonRepudiation key usage.
+    # Otherwise the request is refused with BANKID_NOT_A_SIGNING_ACT or
+    # BANKID_NOT_A_SIGNING_KEY. Not run against a production signature
+    # (CROSS_REFERENCE.md, GAP list); false switches the requirement off.
+    require-signing-act: ${SWISH_BANKID_REQUIRE_SIGNING_ACT:true}
 
   # Keys and CSR signature algorithms a certificate request may use. Exact
   # allow-lists; anything not named is refused with KEY_POLICY_VIOLATION.

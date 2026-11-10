@@ -54,7 +54,11 @@ public class AttestationController {
                 + "POST the issued certificate back so the gatekeeper can confirm the "
                 + "public key matches and close its supervisory loop. SIGNING certificates "
                 + "require all four phases; TRANSPORT certificates skip both gatekeeper "
-                + "phases and are reported as ISSUED_TRANSPORT_NOT_SUPERVISED. Reference defaults are fail-closed for the gatekeeper (no "
+                + "phases and are reported as ISSUED_TRANSPORT_NOT_SUPERVISED. When the "
+                + "confirm fails or does not close the loop (ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED, "
+                + "ISSUED_BUT_CONFIRM_NOT_CLOSED) the response names the issued certificate "
+                + "(serial number, issuer, issuance id) and does not contain it. "
+                + "Reference defaults are fail-closed for the gatekeeper (no "
                 + "client configured -> SIGNING fails) and mock for issuance (in-process "
                 + "test CA).",
         responses = {

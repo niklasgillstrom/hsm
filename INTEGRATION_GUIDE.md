@@ -22,7 +22,7 @@ The audience is a **systems / integration engineer** at the FE who has been aske
 | `gatekeeper/ReceiptVerifier`, `gatekeeper/ReceiptCanonicalizer` | Validates the gatekeeper's signature over the canonical form of the receipt, under a trusted gatekeeper key | Yes |
 | `gatekeeper/GatekeeperKeyRegistry` | Trusted set of gatekeeper signing certificates | Yes — populate via `swish.gatekeeper.trusted-keys` |
 | `service/AttestationService`, `controller/AttestationController` | End-to-end FE-side endpoint that takes CSR + attestation + BankID-signed mandate from a TL, runs the four-phase pipeline, returns issued cert | Reference flow only — adapt the wiring into the FE's own controller layer |
-| `issuance/IssuanceClient` (interface) + `MockIssuanceClient` | Mock CA that signs the CSR locally for the reference flow | **No** — replace with the FE's real CA integration |
+| `issuance/IssuanceClient` (interface) + `MockIssuanceClient` | Mock CA that issues a certificate for the CSR's public key locally for the reference flow (fixed subject; the CSR's subject is not read) | **No** — replace with the FE's real CA integration |
 | `service/SignatoryRightsVerifier` (interface) + `FailClosedSignatoryRightsVerifier` + `MockAgreementRegistrySignatoryRightsVerifier` | Checks that the person who signed with BankID is an authorised signatory for the organisation and Swish number | **No** for production — write a custom adapter against the FE's actual signatory-rights database |
 | `service/BankIdService` | BankID signature verification (operational precondition for issuance) | Reference structure — adapt to the FE's actual BankID provider integration |
 
@@ -47,7 +47,8 @@ Phase 2 — gatekeeper.verify
   · Receive signed verification receipt with verificationId
 
 Phase 3 — Issuance (FE side)
-  · FE's CA signs the CSR
+  · FE's CA issues a certificate for the CSR's public key; the subject is
+    set from the FE's own register, the CSR's subject is not read
   · Persist the issuance record (CSR fingerprint, cert serial, verificationId,
     receipt PEM, BankID signature, attestation) for DORA Article 28(6)
     retention (5 years minimum)
@@ -63,6 +64,7 @@ In an FE that has an existing CSR-issuance pipeline, the integration points are:
 - **Before** the FE's CA signs anything: insert Phase 1 (local verification) + Phase 2 (`gatekeeper.verify`). If either fails, abort issuance with a 4xx to the TL — the FE has not satisfied its Article 6(10) duty and a sanction-bearing breach would result if it proceeded.
   The reference `AttestationController` answers 200 for every stage and reports the outcome in the body (`stage`, `errors`); the status codes in this guide are for the FE's own pipeline, which maps the stages to them.
 - **After** the FE's CA returns a signed cert but before the cert is delivered to the TL: insert Phase 4 (`gatekeeper.confirm`). If `confirm` fails (e.g., gatekeeper rejects on public-key mismatch or registry anomaly), the FE must NOT deliver the cert; revoke it immediately.
+  The reference `verifyAndIssue` keeps to this since 1.8.0: in the stages `ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED` and `ISSUED_BUT_CONFIRM_NOT_CLOSED` its response carries the certificate's serial number, issuer, subject, validity and issuance id, and not the certificate (`certificate.certificatePem` has no value). Until 1.7.0 both responses carried the PEM. The reference holds no escrow: the certificate is the CA's to produce again by issuance id or serial number, for a retried `confirm` or for revocation.
 
 The reference flow in `AttestationService.verifyAndIssue(...)` shows the orchestration in one place. The FE's production code can follow the same sequence or split it across services, as long as the four phases happen in order and the second/fourth complete before any production-trust signal (cert delivery to TL, registration in payment infrastructure, etc.) is emitted.
 
@@ -158,10 +160,12 @@ If the gatekeeper RPC times out or returns an error during `verify`, the FE **mu
 
 ### 6.2 `confirm`-call failure after a successful `verify` and `issue`
 
-If the FE's CA signs the CSR but then `gatekeeper.confirm` fails (e.g., public-key mismatch detected by the gatekeeper, or transient network failure), the FE has issued a cert that is not closed in the gatekeeper's loop. Recovery procedure:
+If the FE's CA issues the certificate but then `gatekeeper.confirm` fails (e.g., public-key mismatch detected by the gatekeeper, or transient network failure), the FE has issued a cert that is not closed in the gatekeeper's loop. Recovery procedure:
 
 - **Public-key mismatch** — the issued cert's public key does not match the attested key. This is an integrity failure: revoke the cert immediately, alert FE operations, surface to NCA. The cert MUST NOT be delivered to the TL.
 - **Transient network failure** — retry `confirm` indefinitely until acknowledged. Do not deliver the cert to the TL until `confirm` completes. The FE may retain the issued cert in escrow for a bounded window before treating the failure as terminal and revoking.
+
+The audit record (`IssuanceResponse`) keeps the gatekeeper's confirmation with its signature and signing certificate since 1.8.0 (`confirmResponse.signatureBase64`, `confirmResponse.signingCertificatePem`), so `ReceiptVerifier.verifyConfirmation` can be run on it again from the record alone (`IssuanceConfirmResponseSummary.toConfirmResponse()`), as `verify` can on the receipt. Until 1.7.0 the record said the loop was closed without the signature that showed who had said so.
 
 ### 6.3 Receipt validation
 

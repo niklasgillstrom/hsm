@@ -18,7 +18,11 @@ import eu.gillstrom.hsm.model.CertificateRequest;
 public interface IssuanceClient {
 
     /**
-     * @param request the original CertificateRequest (includes CSR, subject DN, etc.)
+     * @param request the original CertificateRequest: the CSR, the organisation
+     *                number and Swish number, the BankID signature and the
+     *                attestation evidence. Of the CSR only the public key is
+     *                used; its subject is not read, and the issuer sets the
+     *                certificate subject from its own register
      * @param verifyReceiptId the gatekeeper {@code verificationId} from the
      *                        verify step, or null for non-witnessed flows
      *                        (e.g. TRANSPORT certificates)

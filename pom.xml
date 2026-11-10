@@ -13,7 +13,7 @@
     
     <groupId>eu.gillstrom</groupId>
     <artifactId>hsm</artifactId>
-    <version>1.7.0</version>
+    <version>1.8.0</version>
     <name>HSM Attestation Reference Implementation</name>
     <description>
         Reference implementation for HSM attestation verification with CSR and
@@ -312,7 +312,7 @@
         </profile>
         <profile>
             <!--
-                Mutation testing with PIT: mvn -Ppit test-compile org.pitest:pitest-maven:mutationCoverage
+                Mutation testing with PIT: mvn -Ppit clean test-compile org.pitest:pitest-maven:mutationCoverage
                 Mutates the security-relevant production code and fails the
                 build when the mutation score falls below the threshold.
                 Reports are written to target/pit-reports/.
@@ -323,7 +323,7 @@
                     <plugin>
                         <groupId>org.pitest</groupId>
                         <artifactId>pitest-maven</artifactId>
-                        <version>1.30.1</version>
+                        <version>1.30.2</version>
                         <dependencies>
                             <dependency>
                                 <groupId>org.pitest</groupId>
@@ -339,7 +339,7 @@
                                 <param>${pit.targetTests}</param>
                             </targetTests>
                             <threads>${pit.threads}</threads>
-                            <!-- Every mutant is detected in 1.7.0 (2,274 of 2,274; see PEER_REVIEW_GUIDE.md). -->
+                            <!-- Every mutant is detected; the counts of each release are in PEER_REVIEW_GUIDE.md. -->
                             <mutationThreshold>100</mutationThreshold>
                             <timestampedReports>false</timestampedReports>
                             <outputFormats>

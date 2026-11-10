@@ -39,11 +39,20 @@ abstract: >-
   replace a pinned anchor with a root obtained from the manufacturer, and
   extends the tests on the real Yubico and Securosys fixtures; PIT
   detects every mutant of the 1.7.0 code as well.
+  Version 1.8.0 makes the corrections that followed a further review of the
+  code: a certificate whose confirmation did not close the supervisory loop
+  is no longer in the response, the retained confirmation can be verified
+  again, the key policy is applied before proof of possession, and with its
+  defaults the release refuses a BankID signature that is not that of a
+  signing order, a Fortanix attestation whose cluster states no protection
+  profile, a Securosys attestation in which a value is not where the format
+  puts it, and a receipt signature algorithm outside seven named ones; PIT
+  detects every mutant of the 1.8.0 code as well.
   Companions: gatekeeper (NCA-operated certificate-issuance gate and
   settlement-time signature verification) and railgate (central-bank
   settlement-rail enforcement).
-version: "1.7.0"
-date-released: "2026-10-31"
+version: "1.8.0"
+date-released: "2026-11-10"
 license: MIT
 repository-code: "https://github.com/niklasgillstrom/hsm"
 authors:

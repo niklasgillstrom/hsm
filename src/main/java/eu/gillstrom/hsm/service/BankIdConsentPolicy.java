@@ -2,6 +2,7 @@ package eu.gillstrom.hsm.service;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -36,6 +37,17 @@ import java.util.stream.Collectors;
  *       the mandate in the non-visible data authorises, in parentheses, as in
  *       "fyra (4) Swish-certifikat", so the signatory has seen how many
  *       certificates the signature can obtain.</li>
+ *   <li><b>Signing act.</b> The signature must come from a signing order, not
+ *       from an identification: {@code clientInfo/funcId} in the signed data
+ *       must be {@code Signing}, and the signatory's certificate must assert
+ *       the nonRepudiation key usage ({@link #signingActViolations}). A
+ *       BankID identification can show the holder a text as well, and until
+ *       1.7.0 its signature was accepted as a mandate. On by default;
+ *       {@code swish.bankid.require-signing-act=false} switches it off. The
+ *       value {@code Signing} and the key usage are those of the signature
+ *       format as FriBID documents it; BankID hands out its own specification
+ *       on request, and the check has not been run against a production
+ *       signature (CROSS_REFERENCE.md, GAP list).</li>
  * </ol>
  */
 @Component
@@ -46,10 +58,25 @@ public class BankIdConsentPolicy {
     /** A hyphen or space between two digits, as in "556954-1234". */
     private static final Pattern DIGIT_SEPARATOR = Pattern.compile("(?<=\\d)[\\s-](?=\\d)");
 
-    private final Set<String> allowedRelyingParties;
+    public static final String REQUIRE_SIGNING_ACT_PROPERTY = "swish.bankid.require-signing-act";
+    /** {@code clientInfo/funcId} of a signing order; an identification states {@code Identification}. */
+    static final String FUNC_ID_SIGNING = "Signing";
+    /** A funcId is repeated in an error only when it is a short word. */
+    private static final Pattern PLAIN_WORD = Pattern.compile("[A-Za-z]{1,32}");
 
+    private final Set<String> allowedRelyingParties;
+    private final boolean requireSigningAct;
+
+    /** A policy that requires a signing act. */
+    public BankIdConsentPolicy(String allowedRelyingParties) {
+        this(allowedRelyingParties, true);
+    }
+
+    @Autowired
     public BankIdConsentPolicy(
-            @Value("${swish.bankid.allowed-relying-parties:}") String allowedRelyingParties) {
+            @Value("${swish.bankid.allowed-relying-parties:}") String allowedRelyingParties,
+            @Value("${" + REQUIRE_SIGNING_ACT_PROPERTY + ":true}") boolean requireSigningAct) {
+        this.requireSigningAct = requireSigningAct;
         this.allowedRelyingParties = Arrays.stream(
                         allowedRelyingParties == null ? new String[0] : allowedRelyingParties.split(","))
                 .map(BankIdConsentPolicy::digits)
@@ -83,6 +110,29 @@ public class BankIdConsentPolicy {
         if (mandateCount > 0 && !Pattern.compile("\\(\\s*" + mandateCount + "\\s*\\)").matcher(text).find()) {
             out.add("BANKID_VISIBLE_TEXT_MISMATCH: the text the signatory approved does not state "
                     + "the number of certificates in the mandate, as (" + mandateCount + ")");
+        }
+        return out;
+    }
+
+    /**
+     * @param funcId            {@code clientInfo/funcId} of the signed data, or null
+     * @param nonRepudiationKey whether the signatory's certificate asserts nonRepudiation
+     * @return the violations; empty when the requirement is off or the
+     *         signature is that of a signing order
+     */
+    public List<String> signingActViolations(String funcId, boolean nonRepudiationKey) {
+        List<String> out = new ArrayList<>();
+        if (requireSigningAct && !FUNC_ID_SIGNING.equals(funcId)) {
+            String found = funcId == null ? "absent"
+                    : PLAIN_WORD.matcher(funcId).matches() ? "'" + funcId + "'" : "not a word";
+            out.add("BANKID_NOT_A_SIGNING_ACT: clientInfo/funcId in the signed BankID data is " + found
+                    + ", not 'Signing': the signature is not that of a signing order ("
+                    + REQUIRE_SIGNING_ACT_PROPERTY + ")");
+        }
+        if (requireSigningAct && !nonRepudiationKey) {
+            out.add("BANKID_NOT_A_SIGNING_KEY: the signatory's certificate does not assert the "
+                    + "nonRepudiation key usage, which the certificate of a BankID signing key does ("
+                    + REQUIRE_SIGNING_ACT_PROPERTY + ")");
         }
         return out;
     }

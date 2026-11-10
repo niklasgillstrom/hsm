@@ -60,6 +60,11 @@ class AttestationServiceRequestBindingTest {
     @BeforeEach
     void setUp() throws Exception {
         fx = new BankIdFixture();
+        setUpServiceWith(TEST_CONSENT_POLICY);
+    }
+
+    /** The service under test, over the current fixture's trust anchors. */
+    private void setUpServiceWith(BankIdConsentPolicy consentPolicy) {
         service = new AttestationService(
                 new BankIdService(fx.anchors()),
                 new SecurosysVerifier(),
@@ -72,7 +77,7 @@ class AttestationServiceRequestBindingTest {
                 new eu.gillstrom.hsm.verification.FortanixVerifier(),
                 new eu.gillstrom.hsm.verification.NShieldVerifier(),
                 (pnr, org, swish) -> SignatoryRightsVerifier.Result.authorised("test"),
-                null, null, null, TEST_KEY_POLICY, TEST_CONSENT_POLICY, CallerPolicy.off(), "SE");
+                null, null, null, TEST_KEY_POLICY, consentPolicy, CallerPolicy.off(), "SE");
     }
 
     @Test
@@ -100,6 +105,22 @@ class AttestationServiceRequestBindingTest {
 
         assertThat(r.isValid()).isFalse();
         assertThat(r.getErrors()).anyMatch(e -> e.startsWith("CSR_SIGNATURE_INVALID"));
+    }
+
+    @Test
+    @DisplayName("A key the policy refuses is refused before its signature is checked")
+    void theKeyPolicyComesBeforeProofOfPossession() throws Exception {
+        // RSA-3072 under an RSA-2048 policy, and signed by somebody else's
+        // key: both checks would refuse it. Verifying a signature costs time
+        // in proportion to the key, so the policy must be the one that answers.
+        KeyPair subject = TestPki.newRsaKeyPair(3072);
+        KeyPair impostor = TestPki.newRsaKeyPair(2048);
+        String csrPem = TestPki.csrPem(subject, "Test Supplier", impostor.getPrivate());
+
+        VerificationResponse r = service.verify(request(csrPem, bankIdSignedFor(csrPem)));
+
+        assertThat(r.isValid()).isFalse();
+        assertThat(r.getErrors()).singleElement().asString().startsWith("KEY_POLICY_VIOLATION: ");
     }
 
     @Test
@@ -174,6 +195,53 @@ class AttestationServiceRequestBindingTest {
         assertThat(r.isValid()).isFalse();
         assertThat(r.getErrors()).anyMatch(e -> e.startsWith("BANKID_VISIBLE_TEXT_MISMATCH")
                 && e.contains("(4)"));
+    }
+
+    @Test
+    @DisplayName("A mandate the signatory identified to, rather than signed, is rejected")
+    void aMandateFromAnIdentificationIsRejected() throws Exception {
+        KeyPair kp = TestPki.newRsaKeyPair(2048);
+        String csrPem = TestPki.csrPem(kp, "Test Supplier", kp.getPrivate());
+        // Everything a mandate needs, shown to the holder and approved, in an
+        // order that asked the holder to identify.
+        fx.funcId = "Identification";
+
+        VerificationResponse r = service.verify(request(csrPem, bankIdSignedFor(csrPem)));
+
+        assertThat(r.isValid()).isFalse();
+        assertThat(r.getErrors()).singleElement().asString()
+                .startsWith("BANKID_NOT_A_SIGNING_ACT: clientInfo/funcId in the signed BankID data is "
+                        + "'Identification', not 'Signing'");
+    }
+
+    @Test
+    @DisplayName("A mandate signed with a key that is not a signing key is rejected")
+    void aMandateSignedWithAnIdentificationKeyIsRejected() throws Exception {
+        fx = new BankIdFixture("CN=" + BankIdFixture.TEST_NAME + ",SERIALNUMBER="
+                + BankIdFixture.TEST_PERSONAL_NUMBER + ",C=SE",
+                new org.bouncycastle.asn1.x509.KeyUsage(org.bouncycastle.asn1.x509.KeyUsage.digitalSignature));
+        setUpServiceWith(new BankIdConsentPolicy("5566778899"));
+        KeyPair kp = TestPki.newRsaKeyPair(2048);
+        String csrPem = TestPki.csrPem(kp, "Test Supplier", kp.getPrivate());
+
+        VerificationResponse r = service.verify(request(csrPem, bankIdSignedFor(csrPem)));
+
+        assertThat(r.isValid()).isFalse();
+        assertThat(r.getErrors()).singleElement().asString().startsWith("BANKID_NOT_A_SIGNING_KEY: ");
+    }
+
+    @Test
+    @DisplayName("With swish.bankid.require-signing-act=false an identification is accepted as before")
+    void theSigningActRequirementCanBeSwitchedOff() throws Exception {
+        setUpServiceWith(new BankIdConsentPolicy("5566778899", false));
+        KeyPair kp = TestPki.newRsaKeyPair(2048);
+        String csrPem = TestPki.csrPem(kp, "Test Supplier", kp.getPrivate());
+        fx.funcId = "Identification";
+
+        VerificationResponse r = service.verify(request(csrPem, bankIdSignedFor(csrPem)));
+
+        assertThat(r.getErrors()).isEmpty();
+        assertThat(r.isValid()).isTrue();
     }
 
     // ---------------------------------------------------------------- helpers

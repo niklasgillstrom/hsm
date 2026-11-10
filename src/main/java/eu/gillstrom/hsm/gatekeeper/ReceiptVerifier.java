@@ -40,6 +40,22 @@ public class ReceiptVerifier {
     /** Default signature algorithm — RSA-SHA256, matches gatekeeper signers. */
     private static final String DEFAULT_SIGNATURE_ALGORITHM = "SHA256withRSA";
 
+    /**
+     * The JCA signature algorithms a receipt may be verified with, by exact
+     * name. SHA-1, MD2, MD5 and unhashed ({@code NONEwith...}) schemes are not
+     * among them, and neither is any name given as an OID. RSASSA-PSS is not
+     * listed because its parameters are not part of the receipt. railgate
+     * accepts the same seven on a signed verdict.
+     */
+    public static final java.util.Set<String> ALLOWED_SIGNATURE_ALGORITHMS = java.util.Set.of(
+            "SHA256withRSA",
+            "SHA384withRSA",
+            "SHA512withRSA",
+            "SHA256withECDSA",
+            "SHA384withECDSA",
+            "SHA512withECDSA",
+            "Ed25519");
+
     private final GatekeeperKeyRegistry registry;
     private final String signatureAlgorithm;
 
@@ -50,7 +66,10 @@ public class ReceiptVerifier {
 
     /**
      * @param signatureAlgorithm the JCA name gatekeeper signs with
-     *     ({@code gatekeeper.signing.algorithm}); SHA-1 and MD5 are refused
+     *     ({@code gatekeeper.signing.algorithm}); it must be one of
+     *     {@link #ALLOWED_SIGNATURE_ALGORITHMS}. Until 1.7.0 only names
+     *     beginning with SHA1 or MD5 were refused, so {@code MD2withRSA},
+     *     {@code NONEwithRSA} and the OID of any algorithm were accepted.
      */
     @org.springframework.beans.factory.annotation.Autowired
     public ReceiptVerifier(GatekeeperKeyRegistry registry,
@@ -59,10 +78,9 @@ public class ReceiptVerifier {
         if (registry == null) {
             throw new IllegalArgumentException("registry must not be null");
         }
-        String upper = signatureAlgorithm == null ? "" : signatureAlgorithm.toUpperCase(java.util.Locale.ROOT);
-        if (upper.startsWith("SHA1") || upper.startsWith("MD5")) {
+        if (signatureAlgorithm == null || !ALLOWED_SIGNATURE_ALGORITHMS.contains(signatureAlgorithm)) {
             throw new IllegalStateException("swish.gatekeeper.signature-algorithm " + signatureAlgorithm
-                    + " is too weak");
+                    + " is not one of " + new java.util.TreeSet<>(ALLOWED_SIGNATURE_ALGORITHMS));
         }
         try {
             Signature.getInstance(signatureAlgorithm);

@@ -543,6 +543,19 @@ public class AttestationService {
         String keyAlgorithm;
         try {
             PKCS10CertificationRequest csr = parseCsr(request.getCsr());
+            csrPublicKey = extractPublicKey(csr);
+            keyAlgorithm = csrPublicKey.getAlgorithm();
+            // Key and signature-algorithm policy. Without it a CSR with an
+            // RSA-512 key, a weak curve or an MD5 signature was issued for.
+            // It comes before the signature check below, which costs time in
+            // proportion to the key: until 1.7.0 the order was the reverse, and
+            // a 5.8 kB CSR with a 15 360-bit modulus, refused by the policy
+            // anyway, cost about four seconds of CPU first.
+            Optional<String> policyViolation = keyPolicy.violation(csr, csrPublicKey);
+            if (policyViolation.isPresent()) {
+                errors.add("KEY_POLICY_VIOLATION: " + policyViolation.get());
+                return buildErrorResponse(errors, certType);
+            }
             // Proof of possession. A PKCS#10 request is self-signed by the
             // private key belonging to the public key it carries; without
             // checking that signature, a requester can submit any public key —
@@ -553,15 +566,6 @@ public class AttestationService {
             if (!csrSignatureValid(csr)) {
                 errors.add("CSR_SIGNATURE_INVALID: the CSR's own signature does not verify under "
                         + "the public key it carries — proof of possession failed");
-                return buildErrorResponse(errors, certType);
-            }
-            csrPublicKey = extractPublicKey(csr);
-            keyAlgorithm = csrPublicKey.getAlgorithm();
-            // Key and signature-algorithm policy. Without it a CSR with an
-            // RSA-512 key, a weak curve or an MD5 signature was issued for.
-            Optional<String> policyViolation = keyPolicy.violation(csr, csrPublicKey);
-            if (policyViolation.isPresent()) {
-                errors.add("KEY_POLICY_VIOLATION: " + policyViolation.get());
                 return buildErrorResponse(errors, certType);
             }
         } catch (Exception e) {
@@ -595,11 +599,14 @@ public class AttestationService {
 
         // What the signatory saw, and who asked: the binding above sits in data
         // the signatory never sees, so the relying party and the visible text
-        // are checked as well (BankIdConsentPolicy).
+        // are checked as well, and that the signatory signed rather than
+        // identified (BankIdConsentPolicy).
         if (bankIdResult.isValid()) {
             errors.addAll(consentPolicy.violations(bankIdResult.getRelyingPartyOrgNumber(),
                     bankIdResult.getUsrVisibleData(), request.getOrganisationNumber(),
                     request.getSwishNumber(), mandate.map(BankIdService.Mandate::count).orElse(0)));
+            errors.addAll(consentPolicy.signingActViolations(bankIdResult.getFuncId(),
+                    bankIdResult.isNonRepudiationKey()));
         }
 
         // Who called: the transport certificate of the TLS connection must be
@@ -979,7 +986,7 @@ public class AttestationService {
         if (specified == null || specified.isBlank())
             return null;
         try {
-            return HsmVendor.valueOf(specified.toUpperCase());
+            return HsmVendor.valueOf(specified.toUpperCase(java.util.Locale.ROOT));
         } catch (IllegalArgumentException e) {
             // Unknown vendor token — the caller rejects the request ("hsmVendor
             // is required for signing certificates"); no stack

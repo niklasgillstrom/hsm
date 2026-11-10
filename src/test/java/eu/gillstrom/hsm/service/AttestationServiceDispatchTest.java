@@ -483,16 +483,51 @@ class AttestationServiceDispatchTest {
         assertThat(service.verify(garbage).getErrors()).singleElement().asString().startsWith("Invalid CSR: ");
 
         // A CSR whose SubjectPublicKeyInfo names an algorithm no provider knows:
-        // its proof of possession cannot be checked, which is a failed check.
+        // the key cannot be read, so there is nothing to apply the key policy to.
         SubjectPublicKeyInfo unknown = new SubjectPublicKeyInfo(
                 new AlgorithmIdentifier(new ASN1ObjectIdentifier("1.2.3.4")), new byte[] {1, 2, 3});
         byte[] der = new PKCS10CertificationRequestBuilder(new X500Name("CN=x"), unknown)
                 .build(new JcaContentSignerBuilder("SHA256withRSA").build(kp.getPrivate())).getEncoded();
         CertificateRequest unknownKey = request("YUBICO");
-        unknownKey.setCsr("-----BEGIN CERTIFICATE REQUEST-----\n"
-                + Base64.getMimeEncoder().encodeToString(der) + "\n-----END CERTIFICATE REQUEST-----\n");
+        unknownKey.setCsr(pem(der));
         assertThat(service.verify(unknownKey).getErrors()).singleElement().asString()
+                .startsWith("Invalid CSR: ");
+
+        // A CSR that carries an RSA key and says it is signed with ECDSA: its
+        // proof of possession cannot be checked, which is a failed check.
+        java.security.KeyPairGenerator ec = java.security.KeyPairGenerator.getInstance("EC");
+        ec.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        byte[] mismatched = new PKCS10CertificationRequestBuilder(new X500Name("CN=x"),
+                SubjectPublicKeyInfo.getInstance(kp.getPublic().getEncoded()))
+                .build(new JcaContentSignerBuilder("SHA256withECDSA").build(ec.generateKeyPair().getPrivate()))
+                .getEncoded();
+        CertificateRequest uncheckable = request("YUBICO");
+        uncheckable.setCsr(pem(mismatched));
+        assertThat(service.verify(uncheckable).getErrors()).singleElement().asString()
                 .startsWith("CSR_SIGNATURE_INVALID");
+    }
+
+    private static String pem(byte[] csrDer) {
+        return "-----BEGIN CERTIFICATE REQUEST-----\n"
+                + Base64.getMimeEncoder().encodeToString(csrDer) + "\n-----END CERTIFICATE REQUEST-----\n";
+    }
+
+    /** "fortanix" is FORTANIX in every locale; under a Turkish one the default upper-casing gave FORTANİX. */
+    @Test
+    void theVendorNameIsReadTheSameInEveryLocale() {
+        java.util.Locale original = java.util.Locale.getDefault();
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"));
+        try {
+            assertThat("fortanix".toUpperCase()).as("the locale this test needs").isNotEqualTo("FORTANIX");
+            stub("FORTANIX", Outcome.good());
+
+            VerificationResponse r = service.verify(request("fortanix"));
+
+            assertThat(r.getErrors()).isEmpty();
+            assertThat(r.isValid()).isTrue();
+        } finally {
+            java.util.Locale.setDefault(original);
+        }
     }
 
     @Test
@@ -680,6 +715,8 @@ class AttestationServiceDispatchTest {
         assertThat(r.getStage()).isEqualTo(IssuanceResponse.Stage.ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED);
         assertThat(r.isIssued()).isTrue();
         assertThat(r.getErrors()).singleElement().asString().contains("timeout");
+        assertThat(r.getCertificate().getCertificatePem()).as("not to be delivered").isNull();
+        assertThat(r.getCertificate().getIssuanceId()).isEqualTo("iss-1");
     }
 
     private String anomaly(Consumer<IssuanceConfirmResponse> change) {
@@ -689,6 +726,8 @@ class AttestationServiceDispatchTest {
         IssuanceResponse r = issue(receipt());
         assertThat(r.getStage()).isEqualTo(IssuanceResponse.Stage.ISSUED_BUT_CONFIRM_NOT_CLOSED);
         assertThat(r.getErrors()).hasSize(1);
+        assertThat(r.getCertificate().getCertificatePem()).as("not to be delivered").isNull();
+        assertThat(r.getCertificate().getIssuanceId()).isEqualTo("iss-1");
         return r.getErrors().get(0);
     }
 

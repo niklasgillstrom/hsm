@@ -51,6 +51,9 @@ public class BankIdService {
 
     private static final Logger log = LoggerFactory.getLogger(BankIdService.class);
 
+    /** Deepest element nesting accepted in a BankID signature; see {@link #parseXmlSafely}. */
+    static final int MAX_ELEMENT_DEPTH = 64;
+
     /**
      * Pinned BankID root certificates for the signature chain.
      *
@@ -492,6 +495,11 @@ public class BankIdService {
             result.setUsrNonVisibleData(usrNonVisibleData);
             result.setRelyingPartyName(relyingPartyName);
             result.setRelyingPartyOrgNumber(relyingPartyOrgNumber);
+            // Whether the holder signed or identified. BankIdConsentPolicy
+            // decides what to make of the two; here they are only read, the
+            // first from inside the signed data.
+            result.setFuncId(firstElementText(signedData, "clientInfo", "funcId"));
+            result.setNonRepudiationKey(assertsNonRepudiation(userCert));
             if (producedAt != null) {
                 result.setSignatureTime(producedAt);
             }
@@ -507,6 +515,12 @@ public class BankIdService {
         }
     }
 
+    /** Whether the certificate's key usage extension asserts nonRepudiation (contentCommitment). */
+    static boolean assertsNonRepudiation(X509Certificate certificate) {
+        boolean[] keyUsage = certificate.getKeyUsage();
+        return keyUsage != null && keyUsage[1];
+    }
+
     /**
      * Parse XML with XXE and external-entity protection.
      *
@@ -517,12 +531,20 @@ public class BankIdService {
      * entity reference other than the five predefined ones, so the separate
      * entity and external-DTD switches have nothing left to act on. XInclude is
      * off by default ({@link DocumentBuilderFactory#isXIncludeAware()}).</p>
+     *
+     * <p>Elements nested deeper than {@value #MAX_ELEMENT_DEPTH} are a fatal
+     * error as well. JDK 21 sets no such limit itself, and the DOM methods
+     * this class reads the document with recurse once per level: a 49 kB
+     * signature nested 7 000 deep ended in a {@code StackOverflowError}, which
+     * the {@code catch (Exception)} in {@link #verify} does not catch, instead
+     * of a refusal. A BankID signature is fewer than ten levels deep.</p>
      */
-    private Document parseXmlSafely(byte[] xmlBytes) throws Exception {
+    static Document parseXmlSafely(byte[] xmlBytes) throws Exception {
         // newDefaultInstance() is always the JDK's built-in parser, whatever else
         // is on the classpath; it applies the jdk.xml.* resource limits by default.
         DocumentBuilderFactory dbf = DocumentBuilderFactory.newDefaultInstance();
         dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        dbf.setAttribute("jdk.xml.maxElementDepth", MAX_ELEMENT_DEPTH);
         // BankID signatures rely on element IDs for the Reference URI lookup.
         dbf.setNamespaceAware(true);
         DocumentBuilder db = dbf.newDocumentBuilder();
@@ -1020,6 +1042,13 @@ public class BankIdService {
         private String usrNonVisibleData;
         private String relyingPartyName;
         private String relyingPartyOrgNumber;
+        /**
+         * {@code clientInfo/funcId} of the signed data: what the BankID client
+         * was asked to do; null when the signed data states none.
+         */
+        private String funcId;
+        /** Whether the signatory's certificate asserts the nonRepudiation key usage. */
+        private boolean nonRepudiationKey;
         private Instant signatureTime;
         private boolean certificateChainValid;
         private List<String> certificateChainErrors;

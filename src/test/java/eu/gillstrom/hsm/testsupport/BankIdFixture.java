@@ -111,12 +111,29 @@ public final class BankIdFixture {
     public final KeyPair expiredOcspKp;
     public final X509Certificate expiredOcspCert;
 
+    /**
+     * {@code clientInfo/funcId} of the signatures this fixture makes:
+     * {@code Signing} for a signing order, {@code Identification} for an
+     * identification; null leaves {@code clientInfo} out.
+     */
+    public String funcId = "Signing";
+
     public BankIdFixture() throws Exception {
         this("CN=" + TEST_NAME + ",SERIALNUMBER=" + TEST_PERSONAL_NUMBER + ",C=SE");
     }
 
     /** @param personSubject the subject DN of the signatory's certificate */
     public BankIdFixture(String personSubject) throws Exception {
+        this(personSubject, new KeyUsage(KeyUsage.nonRepudiation));
+    }
+
+    /**
+     * @param personSubject  the subject DN of the signatory's certificate
+     * @param personKeyUsage its key usage (nonRepudiation for a signing key,
+     *                       digitalSignature for an identification key), or
+     *                       null for a certificate without the extension
+     */
+    public BankIdFixture(String personSubject, KeyUsage personKeyUsage) throws Exception {
         rootKp = TestPki.newRsaKeyPair(2048);
         rootCert = TestPki.selfSignedCa(rootKp, "Test BankID Fixture Root");
 
@@ -125,7 +142,7 @@ public final class BankIdFixture {
                 rootCert, rootKp.getPrivate());
 
         personKp = TestPki.newRsaKeyPair(2048);
-        personCert = person(personKp, personSubject, bankCaCert, bankCaKp.getPrivate());
+        personCert = person(personKp, personSubject, bankCaCert, bankCaKp.getPrivate(), personKeyUsage);
 
         ocspKp = TestPki.newRsaKeyPair(2048);
         ocspCert = TestPki.ocspResponder(ocspKp, "Test Bank CA v1 for BankID OCSP Signing",
@@ -161,7 +178,7 @@ public final class BankIdFixture {
     }
 
     private static X509Certificate person(KeyPair kp, String personSubject, X509Certificate issuer,
-            PrivateKey issuerKey) throws Exception {
+            PrivateKey issuerKey, KeyUsage keyUsage) throws Exception {
         X500Name subject = new X500Name(personSubject);
         long now = System.currentTimeMillis();
         JcaX509v3CertificateBuilder b = new JcaX509v3CertificateBuilder(
@@ -169,7 +186,9 @@ public final class BankIdFixture {
                 BigInteger.valueOf(now), new Date(now - 60_000L), new Date(now + 3600_000L),
                 subject, kp.getPublic());
         b.addExtension(Extension.basicConstraints, true, new BasicConstraints(false));
-        b.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.nonRepudiation));
+        if (keyUsage != null) {
+            b.addExtension(Extension.keyUsage, true, keyUsage);
+        }
         ContentSigner cs = new JcaContentSignerBuilder("SHA256withRSA").build(issuerKey);
         return new JcaX509CertificateConverter().getCertificate(b.build(cs));
     }
@@ -350,6 +369,13 @@ public final class BankIdFixture {
         nonce.setTextContent(Base64.getEncoder().encodeToString(random));
         srv.appendChild(nonce);
         sd.appendChild(srv);
+        if (funcId != null) {
+            Element client = doc.createElementNS(BANKID_NS, "clientInfo");
+            Element func = doc.createElementNS(BANKID_NS, "funcId");
+            func.setTextContent(funcId);
+            client.appendChild(func);
+            sd.appendChild(client);
+        }
         return sd;
     }
 

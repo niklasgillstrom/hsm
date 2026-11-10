@@ -111,6 +111,46 @@ class AttestationServiceGatekeeperFlowTest {
 
     @Test
     @EnabledIf("yubicoFixturePresent")
+    void retainedConfirmationReverifiesFromTheAuditRecord() throws Exception {
+        IssuanceResponse r = service("SE").verifyAndIssue(signingRequest());
+
+        assertThat(r.getStage()).as("errors: %s", r.getErrors())
+                .isEqualTo(IssuanceResponse.Stage.VERIFIED_ISSUED_AND_CONFIRMED);
+        assertThat(r.getConfirmResponse().getSignatureBase64()).isNotBlank();
+        assertThat(new ReceiptVerifier(registry).verifyConfirmation(r.getConfirmResponse().toConfirmResponse()))
+                .as("the audit record must carry the confirmation's signature and every field it covers")
+                .isTrue();
+    }
+
+    /** The certificate of an open loop is named to the caller, not handed to it. */
+    private void assertWithheld(IssuanceResponse r) throws Exception {
+        X509Certificate issued = (X509Certificate) CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(
+                        gatekeeper.lastConfirm.getSigningCertificatePem().getBytes(StandardCharsets.UTF_8)));
+        assertThat(r.isIssued()).isTrue();
+        assertThat(r.getCertificate().getCertificatePem()).isNull();
+        assertThat(r.getCertificate().getSerialNumber()).isEqualTo(issued.getSerialNumber().toString(16));
+        assertThat(r.getCertificate().getIssuerDn()).isEqualTo(issued.getIssuerX500Principal().getName());
+        assertThat(r.getErrors()).singleElement().asString()
+                .endsWith("The certificate is not included in this response: it must not be delivered before "
+                        + "the loop is closed, and is revoked if it cannot be.");
+    }
+
+    @Test
+    @EnabledIf("yubicoFixturePresent")
+    void aCertificateWhoseConfirmCouldNotBeMadeIsNotHandedOver() throws Exception {
+        gatekeeper.confirmOverride = req -> {
+            throw new eu.gillstrom.hsm.gatekeeper.GatekeeperException("connection refused");
+        };
+
+        IssuanceResponse r = service("SE").verifyAndIssue(signingRequest());
+
+        assertThat(r.getStage()).isEqualTo(IssuanceResponse.Stage.ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED);
+        assertWithheld(r);
+    }
+
+    @Test
+    @EnabledIf("yubicoFixturePresent")
     void unsignedConfirmIsNotAClosedLoop() throws Exception {
         // Whoever can answer the confirm call returns a well-formed
         // loopClosed=true envelope without the gatekeeper's signature.
@@ -126,6 +166,7 @@ class AttestationServiceGatekeeperFlowTest {
 
         assertThat(r.getStage()).isEqualTo(IssuanceResponse.Stage.ISSUED_BUT_CONFIRM_NOT_CLOSED);
         assertThat(r.getErrors()).anyMatch(e -> e.contains("signature did not verify"));
+        assertWithheld(r);
     }
 
     @Test

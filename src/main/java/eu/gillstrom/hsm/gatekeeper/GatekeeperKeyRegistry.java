@@ -122,7 +122,7 @@ public class GatekeeperKeyRegistry {
         if (fingerprintHex == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(certsByFingerprint.get(fingerprintHex.toLowerCase()));
+        return Optional.ofNullable(certsByFingerprint.get(fingerprintHex.toLowerCase(java.util.Locale.ROOT)));
     }
 
     public Set<String> trustedFingerprints() {

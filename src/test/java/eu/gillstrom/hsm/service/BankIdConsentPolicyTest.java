@@ -99,4 +99,83 @@ class BankIdConsentPolicyTest {
         // A parenthesised number that merely contains the count is not it.
         assertThat(policy.violations(TL, MANDATE.replace("(4)", "(14)"), ORG, SWISH, 4)).hasSize(1);
     }
+
+    // ---- signing act --------------------------------------------------------------------------
+
+    private static final String NOT_A_SIGNING_KEY = "BANKID_NOT_A_SIGNING_KEY: the signatory's certificate does "
+            + "not assert the nonRepudiation key usage, which the certificate of a BankID signing key does "
+            + "(swish.bankid.require-signing-act)";
+
+    private static String notASigningAct(String found) {
+        return "BANKID_NOT_A_SIGNING_ACT: clientInfo/funcId in the signed BankID data is " + found
+                + ", not 'Signing': the signature is not that of a signing order (swish.bankid.require-signing-act)";
+    }
+
+    @Test
+    @DisplayName("A signing order signed with a signing key is a signing act")
+    void aSigningOrderWithASigningKeyPasses() {
+        assertThat(policy.signingActViolations("Signing", true)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("An identification, or signed data that does not say, is not a signing act")
+    void anIdentificationIsRefusedAndNamed() {
+        assertThat(policy.signingActViolations("Identification", true))
+                .containsExactly(notASigningAct("'Identification'"));
+        assertThat(policy.signingActViolations(null, true)).containsExactly(notASigningAct("absent"));
+        // The comparison is exact.
+        assertThat(policy.signingActViolations("signing", true)).containsExactly(notASigningAct("'signing'"));
+        assertThat(policy.signingActViolations("", true)).containsExactly(notASigningAct("not a word"));
+    }
+
+    @Test
+    @DisplayName("A funcId is repeated in the refusal only when it is a word of at most 32 letters")
+    void onlyAPlainWordIsRepeated() {
+        assertThat(policy.signingActViolations("A".repeat(32), true))
+                .containsExactly(notASigningAct("'" + "A".repeat(32) + "'"));
+        for (String funcId : new String[] {"A".repeat(33), "Signing\nforged line", "Signing ", "Sign1ng", "<b>"}) {
+            assertThat(policy.signingActViolations(funcId, true)).containsExactly(notASigningAct("not a word"));
+        }
+    }
+
+    @Test
+    @DisplayName("A certificate that does not assert nonRepudiation is not that of a signing key")
+    void aKeyWithoutNonRepudiationIsRefused() {
+        assertThat(policy.signingActViolations("Signing", false)).containsExactly(NOT_A_SIGNING_KEY);
+        assertThat(policy.signingActViolations("Identification", false))
+                .containsExactly(notASigningAct("'Identification'"), NOT_A_SIGNING_KEY);
+    }
+
+    @Test
+    @DisplayName("With the requirement switched off nothing about the act is checked")
+    void theRequirementCanBeSwitchedOff() {
+        BankIdConsentPolicy off = new BankIdConsentPolicy(TL, false);
+
+        assertThat(off.signingActViolations("Identification", false)).isEmpty();
+        assertThat(off.signingActViolations(null, false)).isEmpty();
+        // The other checks are as they were.
+        assertThat(off.violations(TL, MANDATE, ORG, SWISH, 4)).isEmpty();
+        assertThat(off.violations("5566778899", MANDATE, ORG, SWISH, 4)).hasSize(1);
+        assertThat(new BankIdConsentPolicy(TL, true).signingActViolations("Identification", true)).hasSize(1);
+    }
+
+    /** The property reaches the bean, and absent it the requirement is on. */
+    @Test
+    void theRequirementIsOnUnlessThePropertySaysOtherwise() {
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            context.register(BankIdConsentPolicy.class);
+            context.refresh();
+            assertThat(context.getBean(BankIdConsentPolicy.class).signingActViolations("Identification", true))
+                    .hasSize(1);
+        }
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            context.getEnvironment().getPropertySources().addFirst(
+                    new org.springframework.core.env.MapPropertySource("test",
+                            java.util.Map.of("swish.bankid.require-signing-act", "false")));
+            context.register(BankIdConsentPolicy.class);
+            context.refresh();
+            assertThat(context.getBean(BankIdConsentPolicy.class).signingActViolations("Identification", true))
+                    .isEmpty();
+        }
+    }
 }

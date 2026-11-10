@@ -185,13 +185,16 @@ Phase 4 — Gatekeeper.confirm (GatekeeperClient.confirm, supervisory closure)
       ├─ confirm fails after issuance → stage=ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED
       │   (anomalous state — the certificate exists but the registry could not be
       │    closed; flagged for supervisory review, the certificate must be revoked
-      │    unless the failure is shown to be transport-level only)
+      │    unless the failure is shown to be transport-level only; since 1.8.0 the
+      │    response names the certificate — serial number, issuer, issuance id —
+      │    and does not contain it)
       ├─ confirm answered but does not close the loop (signature not under a
       │   trusted gatekeeper key, foreign verificationId, loopClosed=false, a
       │   registryStatus other than VERIFIED_AND_ISSUED, or the confirmed key
       │   is not the issued certificate's)
       │   → stage=ISSUED_BUT_CONFIRM_NOT_CLOSED (equally anomalous: here the
-      │    supervisory record actively contradicts the issuance)
+      │    supervisory record actively contradicts the issuance; the certificate
+      │    is not in the response either)
       │
       ▼
 IssuanceResponse { stage, issued, verification, verifyReceipt, certificate, confirmResponse, errors }
@@ -211,7 +214,7 @@ The gatekeeper and issuance components are pluggable via `application.yaml` / en
 | `swish.gatekeeper.url` | unset (fail-closed) | NCA gatekeeper base URL, e.g. `https://dora-api.fi.se`; the client appends `/v1/attestation/{countryCode}/verify` and `/confirm`. Must be `https://` |
 | `swish.gatekeeper.allow-insecure-http` | `false` | `true` only for a local development run against a gatekeeper without TLS |
 | `swish.gatekeeper.ssl-bundle` | empty (JVM defaults) | name of a Spring Boot SSL bundle (`spring.ssl.bundle.*`) holding the trust store for the gatekeeper's certificate and the key store for the FE's mTLS client certificate |
-| `swish.gatekeeper.signature-algorithm` | `SHA256withRSA` | the JCA algorithm the gatekeeper signs receipts with (its `gatekeeper.signing.algorithm`); SHA-1 and MD5 are refused |
+| `swish.gatekeeper.signature-algorithm` | `SHA256withRSA` | the JCA algorithm the gatekeeper signs receipts with (its `gatekeeper.signing.algorithm`); one of `SHA256withRSA`, `SHA384withRSA`, `SHA512withRSA`, `SHA256withECDSA`, `SHA384withECDSA`, `SHA512withECDSA`, `Ed25519`, by exact name, and any other value stops start-up (until 1.7.0 only names beginning with SHA1 or MD5 were refused, so `MD2withRSA`, `NONEwithRSA` and the OID of any algorithm were accepted) |
 | `swish.gatekeeper.country-code` | `SE` | ISO 3166-1 alpha-2 of the operating NCA |
 | `swish.gatekeeper.timeout-ms` | `5000` | site policy |
 | `swish.gatekeeper.trusted-keys` | empty | newline- or comma-separated PEM certificates of authoritative gatekeeper signing keys, including retired keys still relevant for receipts within the DORA Article 28(6) 5-year retention window |
@@ -219,6 +222,7 @@ The gatekeeper and issuance components are pluggable via `application.yaml` / en
 | `swish.bankid.max-signature-age` | `PT15M` | ISO-8601 duration; a BankID signature whose OCSP `producedAt` is older is refused with `BANKID_SIGNATURE_TOO_OLD` |
 | `swish.caller-binding` | `required` (`off` in `application-dev.yaml`) | `required` — the caller's mTLS transport certificate must match the request (`CallerPolicy`): a 123 certificate its Swish and organisation numbers, a 987 certificate the BankID relying party; otherwise `CALLER_NOT_BOUND`, or `CALLER_CERTIFICATE_MISSING` without one. Needs `server.ssl.client-auth=need` with the Swish CA in `server.ssl.trust-store` |
 | `swish.bankid.allowed-relying-parties` | empty (every request refused, logged at `WARN`) | comma-separated organisation numbers of the BankID relying parties (the technical suppliers) whose BankID orders may authorise a request; any other is refused with `BANKID_RELYING_PARTY_NOT_ALLOWED` |
+| `swish.bankid.require-signing-act` | `true` | the BankID signature must be that of a signing order: `clientInfo/funcId` in the signed data is `Signing` (`BANKID_NOT_A_SIGNING_ACT`) and the signatory's certificate asserts the nonRepudiation key usage (`BANKID_NOT_A_SIGNING_KEY`); `false` accepts the signature of an identification as well, as until 1.7.0 |
 | `swish.key-policy.allowed-keys` | `RSA-4096` | comma-separated allow-list of `RSA-<bits>` / `EC-<curve>` (SEC names, e.g. `EC-secp384r1`); any other key is refused with `KEY_POLICY_VIOLATION` |
 | `swish.key-policy.require-fips-approved-mode` | `false` | `true` only if every signing key must come from an HSM whose attestation states FIPS-approved mode. Since 1.7.0; `SWISH_KEY_POLICY_REQUIRE_FIPS_APPROVED_MODE`. Only a Yubico attestation can meet it (`FIPS_APPROVED_MODE_NOT_ATTESTED` otherwise); every other vendor is refused with `FIPS_MODE_NOT_IN_ATTESTATION_FORMAT`, and so is the reference YubiHSM 2, which carries no FIPS-approved flag |
 | `swish.trust-anchors.<key>` | empty (pinned anchor) | path of a PEM file replacing a pinned trust anchor, obtained from the manufacturer; keys `yubico`, `securosys`, `marvell`, `google-owner`, `thales`, `crypto4a`, `fortanix`, `entrust`. Since 1.7.0; `SWISH_TRUST_ANCHOR_<KEY>` (e.g. `SWISH_TRUST_ANCHOR_GOOGLE_OWNER`). See "Replacing a trust anchor" under Production |
@@ -253,7 +257,7 @@ Numbered pipeline:
    - `swish.signatory-rights.mode=mock-registry` — loads `(personalNumber, organisationNumber)` pairs from the JSON file at `swish.signatory-rights.mock-registry.path` (default `classpath:signatory-rights.json`, which this repository does not ship, so without the property every query is UNAUTHORISED) to demonstrate the integration shape; not authoritative.
    Production deployments must replace this with a Bolagsverket- or Swish-agreement-registry-backed implementation.
 5. **HSM attestation** *(DORA-mandated; SIGNING only)*:
-   - Verify that the public key in the CSR matches the attested key (constant-time comparison via `MessageDigest.isEqual`).
+   - Verify that the public key in the CSR matches the attested key (comparison via `MessageDigest.isEqual`; until 1.7.0 the Thales, Fortanix and nShield verifiers used `Arrays.equals`, which this line did not say. The values compared are public).
    - Verify the attestation certificate chain with PKIX `CertPathValidator` anchored at the pinned vendor root CA.
    - Verify the attestation signature. Securosys: a detached `SHA256withRSA` (PKCS#1 v1.5) signature over the raw XML bytes, which is what the real fixture carries. PSS-signed attestations (`CKM_SHA256_RSA_PKCS_PSS`, the mechanism in Securosys' own PKCS#11 example `hsm-api-examples/pkcs/c/src/attestation.cpp`) are not supported and are rejected. Cloud HSMs: see the vendor table below.
    - Verify key attributes: generated on the device and not exportable. Securosys: the root element must be `<private_key creation="generated">` (`SECUROSYS_KEY_NOT_GENERATED` otherwise) and `extractable=false`, `never_extractable=true`, `sensitive=true`, `always_sensitive=true`. Yubico: the origin and capabilities extensions.
@@ -279,7 +283,7 @@ The signature is collected once, and the technical supplier then makes one call 
 
 A BankID signature is accepted only while it is fresh: the OCSP response's `producedAt` (the signing time) must be at most `swish.bankid.max-signature-age` old (default 15 minutes) and, like the entry's `thisUpdate`, no more than 5 minutes in the future. BankID's OCSP responses carry no `nextUpdate` (the production example above has none), so this is the only age limit. A signature authorises `count` issuances: `verifyAndIssue` uses one just before issuing, and an issuance beyond the count is refused with `REJECTED_BANKID_ALREADY_USED`. The record of used signatures is held in memory for as long as the signature is fresh; several instances behind a load balancer need a shared store to refuse a replay across them.
 
-The mandate sits in data the signatory never sees, so further checks apply (`BankIdConsentPolicy`). The BankID relying party, whose organisation number is in `srvInfo` inside the signed data, must be listed in `swish.bankid.allowed-relying-parties` (`BANKID_RELYING_PARTY_NOT_ALLOWED`). And `usrVisibleData`, the text the signatory approved, must contain the request's organisation number (with or without hyphen), its Swish number and the mandate's count in parentheses (`BANKID_VISIBLE_TEXT_MISMATCH`). The wording is otherwise free; the mandate text in the response example above satisfies it. A missing `usrNonVisibleData`, or a mandate for a different organisation number or Swish number, is rejected with `BANKID_NOT_BOUND_TO_REQUEST`.
+The mandate sits in data the signatory never sees, so further checks apply (`BankIdConsentPolicy`). The BankID relying party, whose organisation number is in `srvInfo` inside the signed data, must be listed in `swish.bankid.allowed-relying-parties` (`BANKID_RELYING_PARTY_NOT_ALLOWED`). And `usrVisibleData`, the text the signatory approved, must contain the request's organisation number (with or without hyphen), its Swish number and the mandate's count in parentheses (`BANKID_VISIBLE_TEXT_MISMATCH`). The wording is otherwise free; the mandate text in the response example above satisfies it. Since 1.8.0 the signature must also be that of a signing order and not of an identification, which can show the holder a text as well: `clientInfo/funcId` inside the signed data must be `Signing` (`BANKID_NOT_A_SIGNING_ACT`) and the signatory's certificate must assert the nonRepudiation key usage (`BANKID_NOT_A_SIGNING_KEY`); `swish.bankid.require-signing-act=false` switches both off. The value `Signing` and the key usage are those of the signature format as FriBID documents it (https://fribid.se/dev-docs/signature-format.html). BankID hands out its own specification of the signature on request, and the check has not been run against a production signature (`CROSS_REFERENCE.md`, GAP list). A missing `usrNonVisibleData`, or a mandate for a different organisation number or Swish number, is rejected with `BANKID_NOT_BOUND_TO_REQUEST`.
 
 Who calls is checked as well (`CallerPolicy`). The API is called with mTLS, with the company's transport certificate (Swish number 123…) or the technical supplier's (987…). Both carry the number in CN and the organisation number in O, as in the requests in `examples/` (`C=SE, O=5569743098, CN=1231015932`). A 123 certificate may only request certificates for its own Swish number and organisation number; a 987 certificate only for requests whose BankID order it started as relying party. Any other certificate, or none, is refused (`CALLER_NOT_BOUND`, `CALLER_CERTIFICATE_MISSING`). The chain and validity of the certificate are checked by the TLS layer (`server.ssl.client-auth=need`, the Swish CA in the trust store); `CallerPolicy` reads the identity the handshake established.
 
@@ -293,7 +297,7 @@ Steps 2–4 reflect Swish's current operational integration (BankID for signator
 |--------|--------|----------------|
 | Crypto4A QASM | ✅ | `attestationData` (the QASM attestation message, base64 of DER or the PEM `ATTESTATION MESSAGE` block). Every signature block (ECDSA P-384 and HSS) must verify over the claims and chain to the pinned C4A_RCA key; the key's `key-spki` must be the CSR key and the same object must carry private-key class, `key-is-confined`, `key-is-hardware-generated` and `key-never-extracted`, plus `qasm-certified-production` and `attestation-keys-are-unique`. Verified against the PKI Consortium's published message (`src/test/resources/vendor-fixtures/crypto4a`). |
 | Entrust nShield | ✅ | `attestationData` (the key attestation bundle JSON from `nfkmattest`). Warrant from the pinned KWARN-1 key to the module's KLF2 and ESN; module state signed by KLF2; security officer's key and module key bound by the world binding certificate; key generation certificate signed by the module's KML, for the CSR key; the generation-time ACL must not make the key recoverable (no security-officer-certified group, no recovery blob) nor allow export or key-wrapping permissions, and working blobs must be under the module key. Only `ModuleInformation` warrants are accepted. Entrust's two example bundles (`src/test/resources/vendor-fixtures/nshield`) carry `FieldUpgradeModuleInformation` warrants and are refused; below the warrant (reissued under a test root with their real KLF2 and ESN) the softcard-protected key verifies and the recoverable one is refused. |
-| Fortanix DSM | ✅ | `attestationData` (the key attestation JSON from DSM, `key_attestation_<key UUID>.json`). Authority certificate by PKIX with Fortanix's attestation policy under the pinned Fortanix root at the statement's signing time; the statement must be signed by it, attest the CSR key and carry `fortanixKeyGeneratedInDSM` and `fortanixKeyNeverExportable`. Verified against the sample in Fortanix's documentation (`src/test/resources/vendor-fixtures/fortanix`). |
+| Fortanix DSM | ✅ | `attestationData` (the key attestation JSON from DSM, `key_attestation_<key UUID>.json`). Authority certificate by PKIX with Fortanix's attestation policy under the pinned Fortanix root at the statement's signing time; the statement must be signed by it, attest the CSR key and carry `fortanixKeyGeneratedInDSM` and `fortanixKeyNeverExportable`. Since 1.8.0 the authority certificate must also state `fortanixFX2200` (`1.3.6.1.4.1.49690.2.5.1.1`) as the minimum protection profile of the cluster's nodes in `fortanixClusterNodeEnrollmentPolicy` (`1.3.6.1.4.1.49690.2.5`), the attestation's statement about what the cluster's nodes run on; without it the request is refused with `FORTANIX_CLUSTER_PROFILE_NOT_STATED`. Verified against the sample in Fortanix's documentation (`src/test/resources/vendor-fixtures/fortanix`). |
 | Securosys Primus | ✅ | `attestationData` (XML), `attestationSignature`, `attestationCertChain`. Verified against the reference Primus HSM's attestation of an RSA-4096 key (`examples/securosys`, `RealAttestationFixtureTest`). |
 | Thales Luna | ✅ | `attestationData` (base64 of the DER Public Key Confirmation from `cmu getpkc`). PKC chain (Proof of Origin, Device Authentication, Hardware Origin, Mfg Integrity) under the pinned Chrysalis-ITS Root key; the Proof of Origin certificate's key must be the CSR key. Verified against Thales's own test vector (`src/test/resources/vendor-fixtures/thales-luna`). |
 | Yubico YubiHSM 2 | ✅ | `attestationCertChain`. Verified against the reference YubiHSM 2's attestation of an RSA-4096 key (`examples/yubico`, `RealAttestationFixtureTest`). |
@@ -518,15 +522,20 @@ vmware.vscode-boot-dev-pack
 
 ```bash
 mvn clean package
-java -jar target/hsm-1.7.0.jar
+java -jar target/hsm-1.8.0.jar
 ```
 
 **Swagger UI** is off in every profile except `dev` (`application-dev.yaml`); the
 OpenAPI document and the UI have no run-time function and are kept out of the
-deployed surface. Locally:
+deployed surface. Until 1.7.0 that was not so for the UI's files: Spring Boot
+served the swagger-ui WebJar under `/webjars/swagger-ui/**` in every profile,
+and in `dev` `/swagger-ui.html` redirected to a 404 because springdoc looked for
+another version of the WebJar than the one `pom.xml` pins. Since 1.8.0 static
+resources are not mapped (`spring.web.resources.add-mappings=false`) and
+`application-dev.yaml` names the pinned version. Locally:
 
 ```bash
-java -jar target/hsm-1.7.0.jar --spring.profiles.active=dev
+java -jar target/hsm-1.8.0.jar --spring.profiles.active=dev
 # http://localhost:8080/swagger-ui.html   http://localhost:8080/v3/api-docs
 ```
 

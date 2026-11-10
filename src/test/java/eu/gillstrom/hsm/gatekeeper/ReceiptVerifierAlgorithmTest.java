@@ -102,6 +102,57 @@ class ReceiptVerifierAlgorithmTest {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    /**
+     * Until 1.7.0 only names beginning with SHA1 or MD5 were refused. Every
+     * name here is one the JDK can instantiate, so nothing but the allow-list
+     * stands between it and a receipt verified with it.
+     */
+    @Test
+    void onlyTheSevenNamedAlgorithmsAreAccepted() throws Exception {
+        for (String refused : new String[] {
+                "MD2withRSA", "NONEwithRSA", "NONEwithECDSA", "SHA1withRSA", "MD5withRSA", "SHA1withECDSA",
+                // sha256WithRSAEncryption and sha1WithRSAEncryption by OID
+                "1.2.840.113549.1.1.11", "1.2.840.113549.1.1.5", "OID.1.2.840.113549.1.1.5",
+                // the JCA resolves names without regard to case; the allow-list does not
+                "sha256withrsa", "SHA256WITHRSA",
+                "SHA224withRSA", "SHA512/256withRSA", "RSASSA-PSS", "Ed448", "EdDSA"}) {
+            assertThat(Signature.getInstance(refused)).as("%s is available to the JDK", refused).isNotNull();
+
+            assertThatThrownBy(() -> new ReceiptVerifier(new GatekeeperKeyRegistry(""), refused))
+                    .as(refused)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("swish.gatekeeper.signature-algorithm " + refused + " is not one of "
+                            + "[Ed25519, SHA256withECDSA, SHA256withRSA, SHA384withECDSA, SHA384withRSA, "
+                            + "SHA512withECDSA, SHA512withRSA]");
+        }
+        assertThatThrownBy(() -> new ReceiptVerifier(new GatekeeperKeyRegistry(""), null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageStartingWith("swish.gatekeeper.signature-algorithm null is not one of [");
+        for (String refused : new String[] {"", " SHA256withRSA", "SHA256withRSA "}) {
+            assertThatThrownBy(() -> new ReceiptVerifier(new GatekeeperKeyRegistry(""), refused))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(" is not one of [");
+        }
+
+        assertThat(ReceiptVerifier.ALLOWED_SIGNATURE_ALGORITHMS).hasSize(7);
+        for (String allowed : ReceiptVerifier.ALLOWED_SIGNATURE_ALGORITHMS) {
+            assertThat(new ReceiptVerifier(new GatekeeperKeyRegistry(""), allowed)).as(allowed).isNotNull();
+        }
+    }
+
+    @Test
+    void anEd25519ReceiptIsVerified() throws Exception {
+        KeyPair kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        X500Name name = new X500Name("CN=Ed25519 gatekeeper");
+        X509Certificate cert = new JcaX509CertificateConverter().getCertificate(new JcaX509v3CertificateBuilder(name,
+                BigInteger.ONE, new Date(System.currentTimeMillis() - 60_000), new Date(System.currentTimeMillis()
+                + 3_600_000), name, kp.getPublic()).build(new JcaContentSignerBuilder("Ed25519")
+                .build(kp.getPrivate())));
+        GatekeeperKeyRegistry registry = new GatekeeperKeyRegistry(TestPki.toPem(cert));
+
+        assertThat(new ReceiptVerifier(registry, "Ed25519").verify(receipt(kp, cert, "Ed25519"))).isTrue();
+    }
+
     /** The 1.5.0 golden literal, for a receipt without the 1.6.0 party fields. */
     private static final String V2_GOLDEN = "v2|VID-1|n|true|2026-10-06T12:00:00Z|ab|||||||||"
             + "|||||||||";

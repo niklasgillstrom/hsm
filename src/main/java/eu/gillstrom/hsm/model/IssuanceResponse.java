@@ -6,6 +6,11 @@ import eu.gillstrom.hsm.gatekeeper.VerifyResponse;
 import eu.gillstrom.hsm.gatekeeper.IssuanceConfirmResponse;
 import eu.gillstrom.hsm.issuance.IssuedCertificate;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.List;
 
@@ -77,7 +82,9 @@ public class IssuanceResponse {
         REJECTED_ISSUANCE_FAILED,
         /**
          * Anomalous: certificate was issued but the gatekeeper confirm call
-         * failed. The supervisory loop is open. Operators must follow up.
+         * failed. The supervisory loop is open. Operators must follow up. The
+         * certificate is named, not handed over: {@link #getCertificate()}
+         * carries no PEM in this stage.
          */
         ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED,
         /**
@@ -90,7 +97,8 @@ public class IssuanceResponse {
          * than the issued certificate's. Distinguished from
          * {@link #ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED} because here the
          * gatekeeper did respond: the supervisory record contradicts the
-         * issuance rather than being absent.
+         * issuance rather than being absent. Here too
+         * {@link #getCertificate()} carries no PEM.
          */
         ISSUED_BUT_CONFIRM_NOT_CLOSED
     }
@@ -106,10 +114,24 @@ public class IssuanceResponse {
     /** Present once a gatekeeper confirm response has been obtained. */
     private IssuanceConfirmResponseSummary confirmResponse;
 
-    /** Present only if {@code issued == true}. */
+    /**
+     * Present only if {@code issued == true}. In the two anomalous stages
+     * ({@link Stage#ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED},
+     * {@link Stage#ISSUED_BUT_CONFIRM_NOT_CLOSED}) it identifies the
+     * certificate (serial number, issuer, issuance id) without carrying it.
+     */
     private IssuedCertificateSummary certificate;
 
     private List<String> errors;
+
+    /**
+     * Closes the error of the two anomalous stages. Until 1.7.0 both carried
+     * the certificate, PEM and all, to the caller with HTTP 200, while
+     * INTEGRATION_GUIDE.md says a certificate whose confirm has not closed the
+     * loop must not be delivered.
+     */
+    static final String WITHHELD = "The certificate is not included in this response: it must not be "
+            + "delivered before the loop is closed, and is revoked if it cannot be.";
 
     public static IssuanceResponse rejectedLocal(VerificationResponse v) {
         return IssuanceResponse.builder()
@@ -204,10 +226,11 @@ public class IssuanceResponse {
                 .issued(true)
                 .verification(v)
                 .verifyReceipt(VerifyResponseSummary.from(receipt))
-                .certificate(IssuedCertificateSummary.from(cert))
+                .certificate(IssuedCertificateSummary.withheld(cert))
                 .errors(List.of(
                         "Certificate issued but gatekeeper confirm call failed: " + reason
-                                + ". The supervisory loop is open; follow up with the operating NCA."))
+                                + ". The supervisory loop is open; follow up with the operating NCA. "
+                                + WITHHELD))
                 .build();
     }
 
@@ -220,11 +243,12 @@ public class IssuanceResponse {
                 .verification(v)
                 .verifyReceipt(VerifyResponseSummary.from(receipt))
                 .confirmResponse(IssuanceConfirmResponseSummary.from(confirm))
-                .certificate(IssuedCertificateSummary.from(cert))
+                .certificate(IssuedCertificateSummary.withheld(cert))
                 .errors(List.of(
                         "Certificate issued but the gatekeeper confirm did not close the "
                                 + "supervisory loop: " + reason
-                                + ". Treat as an anomaly; follow up with the operating NCA."))
+                                + ". Treat as an anomaly; follow up with the operating NCA. "
+                                + WITHHELD))
                 .build();
     }
 
@@ -395,6 +419,14 @@ public class IssuanceResponse {
         private IssuanceConfirmResponse.RegistryStatus registryStatus;
         private String processedTimestamp;
         private List<String> anomalies;
+        /**
+         * The gatekeeper's signature over the fields above and the certificate
+         * it verifies under. Until 1.7.0 neither was kept, so the retained
+         * record said the loop was closed without the means to show that the
+         * gatekeeper had said so.
+         */
+        private String signatureBase64;
+        private String signingCertificatePem;
 
         public static IssuanceConfirmResponseSummary from(IssuanceConfirmResponse r) {
             if (r == null) {
@@ -409,6 +441,29 @@ public class IssuanceResponse {
                     .registryStatus(r.getRegistryStatus())
                     .processedTimestamp(r.getProcessedTimestamp())
                     .anomalies(r.getAnomalies())
+                    .signatureBase64(r.getSignature())
+                    .signingCertificatePem(r.getSigningCertificate())
+                    .build();
+        }
+
+        /**
+         * Rebuild the confirm response from this record, so that an auditor
+         * can run
+         * {@link eu.gillstrom.hsm.gatekeeper.ReceiptVerifier#verifyConfirmation}
+         * on it without access to the original wire response.
+         */
+        public IssuanceConfirmResponse toConfirmResponse() {
+            return IssuanceConfirmResponse.builder()
+                    .verificationId(verificationId)
+                    .loopClosed(loopClosed)
+                    .publicKeyMatch(publicKeyMatch)
+                    .expectedPublicKeyFingerprint(expectedPublicKeyFingerprint)
+                    .actualPublicKeyFingerprint(actualPublicKeyFingerprint)
+                    .registryStatus(registryStatus)
+                    .processedTimestamp(processedTimestamp)
+                    .anomalies(anomalies)
+                    .signature(signatureBase64)
+                    .signingCertificate(signingCertificatePem)
                     .build();
         }
     }
@@ -416,7 +471,15 @@ public class IssuanceResponse {
     @Data
     @Builder
     public static class IssuedCertificateSummary {
+        /** The certificate; null when it is withheld ({@link #withheld}). */
         private String certificatePem;
+        /**
+         * The certificate's serial number in lower-case hexadecimal, read from
+         * the PEM; null when the PEM is not a certificate. With
+         * {@link #issuerDn} it names the certificate to the CA, which is what
+         * a revocation needs when the certificate itself is withheld.
+         */
+        private String serialNumber;
         private String issuerDn;
         private String subjectDn;
         private Instant notBefore;
@@ -428,8 +491,18 @@ public class IssuanceResponse {
             if (c == null) {
                 return null;
             }
+            IssuedCertificateSummary summary = withheld(c);
+            summary.setCertificatePem(c.certificatePem());
+            return summary;
+        }
+
+        /** Everything that identifies the certificate, without the certificate. */
+        public static IssuedCertificateSummary withheld(IssuedCertificate c) {
+            if (c == null) {
+                return null;
+            }
             return IssuedCertificateSummary.builder()
-                    .certificatePem(c.certificatePem())
+                    .serialNumber(serialNumber(c.certificatePem()))
                     .issuerDn(c.issuerDn())
                     .subjectDn(c.subjectDn())
                     .notBefore(c.notBefore())
@@ -437,6 +510,20 @@ public class IssuanceResponse {
                     .issuanceId(c.issuanceId())
                     .verifyReceiptId(c.verifyReceiptId())
                     .build();
+        }
+
+        static String serialNumber(String certificatePem) {
+            if (certificatePem == null) {
+                return null;
+            }
+            try {
+                X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
+                        .generateCertificate(new ByteArrayInputStream(
+                                certificatePem.getBytes(StandardCharsets.US_ASCII)));
+                return certificate.getSerialNumber().toString(16);
+            } catch (CertificateException e) {
+                return null;
+            }
         }
     }
 }

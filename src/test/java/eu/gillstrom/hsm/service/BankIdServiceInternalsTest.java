@@ -6,6 +6,7 @@ import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.ocsp.OCSPResponse;
 import org.bouncycastle.asn1.ocsp.OCSPResponseStatus;
 import org.bouncycastle.asn1.ocsp.ResponseBytes;
+import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.ocsp.BasicOCSPResp;
 import org.bouncycastle.cert.ocsp.BasicOCSPRespBuilder;
 import org.bouncycastle.cert.ocsp.CertificateID;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
+import org.xml.sax.SAXParseException;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayInputStream;
@@ -31,6 +33,7 @@ import java.util.Date;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The parts of BankID verification below {@link BankIdService#verify}: the
@@ -97,6 +100,123 @@ class BankIdServiceInternalsTest {
         }
         BankIdService.BankIdResult r = service.verify(b64("<Signature" + attributes + "/>"), "AA==");
         assertThat(r.getError()).startsWith("Parse error").contains("JAXP00010002");
+    }
+
+    private static String nested(int depth) {
+        return "<a>".repeat(depth) + "x" + "</a>".repeat(depth);
+    }
+
+    @Test
+    void elementsMayBeNestedToTheLimitAndNotOneLevelDeeper() throws Exception {
+        assertThat(BankIdService.MAX_ELEMENT_DEPTH).isEqualTo(64);
+        assertThat(BankIdService.parseXmlSafely(nested(64).getBytes(StandardCharsets.UTF_8))
+                .getDocumentElement().getTextContent()).isEqualTo("x");
+
+        assertThatThrownBy(() -> BankIdService.parseXmlSafely(nested(65).getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(SAXParseException.class)
+                .hasMessageContaining("JAXP00010006");
+    }
+
+    /**
+     * 49 kB nested 7 000 deep. JDK 21 sets no depth limit of its own, and
+     * until 1.7.0 this ended in a StackOverflowError, which verify() does not
+     * catch, before the caller was examined.
+     */
+    @Test
+    void aDeeplyNestedSignatureIsRefusedNotAStackOverflow() {
+        String xml = "<Signature>" + "<a>".repeat(7_000) + "</a>".repeat(7_000) + "</Signature>";
+
+        BankIdService.BankIdResult r = service.verify(b64(xml), "AA==");
+
+        assertThat(r.isValid()).isFalse();
+        assertThat(r.getError()).startsWith("Parse error").contains("JAXP00010006");
+    }
+
+    /** The real shape is nowhere near the limit: the fixture's signature parses with it applied. */
+    @Test
+    void aBankIdSignatureIsFarShallowerThanTheLimit() throws Exception {
+        Document doc = BankIdService.parseXmlSafely(Base64.getDecoder().decode(fx.signedResponseBase64("Text")));
+
+        assertThat(depth(doc.getDocumentElement())).isBetween(2, 10);
+    }
+
+    private static int depth(org.w3c.dom.Node node) {
+        int deepest = 0;
+        for (org.w3c.dom.Node c = node.getFirstChild(); c != null; c = c.getNextSibling()) {
+            if (c instanceof Element) {
+                deepest = Math.max(deepest, depth(c));
+            }
+        }
+        return 1 + deepest;
+    }
+
+    // ---- signing or identification ------------------------------------------------------------
+
+    private static BankIdService.BankIdResult verified(BankIdFixture fixture) throws Exception {
+        String signature = fixture.signedResponseBase64("Text");
+        BankIdService.BankIdResult r = new BankIdService(fixture.anchors())
+                .verify(signature, fixture.ocspResponseBase64(signature));
+        assertThat(r.isValid()).as("%s", r.getError()).isTrue();
+        return r;
+    }
+
+    @Test
+    void whatTheClientWasAskedToDoIsReadFromTheSignedData() throws Exception {
+        BankIdFixture fixture = new BankIdFixture();
+        assertThat(verified(fixture).getFuncId()).isEqualTo("Signing");
+
+        fixture.funcId = "Identification";
+        assertThat(verified(fixture).getFuncId()).isEqualTo("Identification");
+
+        fixture.funcId = null;
+        assertThat(verified(fixture).getFuncId()).isNull();
+    }
+
+    /** A funcId placed outside the element the signature covers is not the one that is read. */
+    @Test
+    void aFuncIdOutsideTheSignedDataIsNotRead() throws Exception {
+        BankIdFixture fixture = new BankIdFixture();
+        fixture.funcId = null;
+        String signature = fixture.signedResponseBase64("Text");
+        Document doc = parseBase64(signature);
+        Element decoyObject = doc.createElementNS(DSIG, "Object");
+        Element client = doc.createElementNS("http://www.bankid.com/signature/v1.0.0/types", "clientInfo");
+        Element func = doc.createElementNS("http://www.bankid.com/signature/v1.0.0/types", "funcId");
+        func.setTextContent("Signing");
+        client.appendChild(func);
+        decoyObject.appendChild(client);
+        // A further Object after the signed one: valid XML-DSig, and not covered by the Reference.
+        doc.getDocumentElement().appendChild(decoyObject);
+        java.io.StringWriter out = new java.io.StringWriter();
+        javax.xml.transform.TransformerFactory.newInstance().newTransformer().transform(
+                new javax.xml.transform.dom.DOMSource(doc), new javax.xml.transform.stream.StreamResult(out));
+        String injected = b64(out.toString());
+
+        BankIdService.BankIdResult r = new BankIdService(fixture.anchors())
+                .verify(injected, fixture.ocspResponseBase64(injected));
+
+        assertThat(r.isValid()).as("%s", r.getError()).isTrue();
+        assertThat(new String(Base64.getDecoder().decode(injected), StandardCharsets.UTF_8))
+                .contains("Signing</funcId>");
+        assertThat(r.getFuncId()).as("the signed data states none").isNull();
+    }
+
+    @Test
+    void aSigningKeyIsOneWhoseCertificateAssertsNonRepudiation() throws Exception {
+        String subject = "CN=" + BankIdFixture.TEST_NAME + ",SERIALNUMBER=" + BankIdFixture.TEST_PERSONAL_NUMBER
+                + ",C=SE";
+        assertThat(verified(new BankIdFixture()).isNonRepudiationKey()).isTrue();
+        assertThat(verified(new BankIdFixture(subject,
+                new KeyUsage(KeyUsage.nonRepudiation | KeyUsage.digitalSignature))).isNonRepudiationKey()).isTrue();
+
+        // An identification key, every other usage at once, and no extension at all.
+        assertThat(verified(new BankIdFixture(subject, new KeyUsage(KeyUsage.digitalSignature)))
+                .isNonRepudiationKey()).isFalse();
+        assertThat(verified(new BankIdFixture(subject, new KeyUsage(KeyUsage.digitalSignature
+                | KeyUsage.keyEncipherment | KeyUsage.dataEncipherment | KeyUsage.keyAgreement
+                | KeyUsage.keyCertSign | KeyUsage.cRLSign | KeyUsage.encipherOnly | KeyUsage.decipherOnly)))
+                .isNonRepudiationKey()).isFalse();
+        assertThat(verified(new BankIdFixture(subject, null)).isNonRepudiationKey()).isFalse();
     }
 
     // ---- OCSP shapes refused before the responder is examined -------------------------------

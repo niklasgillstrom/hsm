@@ -281,7 +281,7 @@ public class MockGatekeeperClient implements GatekeeperClient {
         if (hsmVendor == null) {
             return "Mock HSM";
         }
-        return switch (hsmVendor.toUpperCase()) {
+        return switch (hsmVendor.toUpperCase(java.util.Locale.ROOT)) {
             case "YUBICO" -> "YubiHSM 2";
             case "SECUROSYS" -> "Primus HSM";
             case "AZURE" -> "Azure Managed HSM";
