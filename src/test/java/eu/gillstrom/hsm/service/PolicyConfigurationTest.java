@@ -23,8 +23,8 @@ class PolicyConfigurationTest {
     private static final String ORG = "5569743098";
     private static final String SWISH = "1231015932";
     private static final String TL = "5569641234";
-    private static final String MANDATE = "Bolagsnamn AB (556974-3098) ger fullmakt att hämta fyra (4) "
-            + "Swish-certifikat för Swish-nummer 1231015932.";
+    private static final String MANDATE = "Fullmakt f\u00f6r Swish-certifikat\n"
+            + "Organisationsnummer 5569743098, Swish-nummer 1231015932\nH\u00f6gst 4 certifikat";
 
     private static List<String> warningsWhile(Class<?> type, Supplier<?> action) {
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -66,8 +66,9 @@ class PolicyConfigurationTest {
         BankIdConsentPolicy policy = new BankIdConsentPolicy(TL);
 
         assertThat(policy.violations(TL, MANDATE, ORG, "", 4))
-                .containsExactly("BANKID_VISIBLE_TEXT_MISMATCH: the text the signatory approved does not "
-                        + "contain the Swish number of this request");
+                .containsExactly("BANKID_VISIBLE_TEXT_MISMATCH: the text the signatory approved is not the "
+                        + "mandate text of swish.bankid.visible-text-template with the organisation number, the "
+                        + "Swish number and the number of certificates of this request");
         assertThat(policy.violations(TL, MANDATE, ORG, null, 4)).hasSize(1);
     }
 

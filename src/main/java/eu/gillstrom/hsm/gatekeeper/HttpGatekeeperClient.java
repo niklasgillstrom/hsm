@@ -1,18 +1,18 @@
 package eu.gillstrom.hsm.gatekeeper;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import eu.gillstrom.hsm.util.BoundedExchange;
+import tools.jackson.databind.json.JsonMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -49,10 +49,11 @@ public class HttpGatekeeperClient implements GatekeeperClient {
 
     private static final Logger log = LoggerFactory.getLogger(HttpGatekeeperClient.class);
 
-    static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    /**
+     * Jackson 3 defaults: dates as ISO 8601 text, and a response field this
+     * version does not know is ignored, so a newer gatekeeper can add fields.
+     */
+    static final JsonMapper MAPPER = new JsonMapper();
 
     private final HttpClient http;
     private final URI base;
@@ -61,6 +62,9 @@ public class HttpGatekeeperClient implements GatekeeperClient {
 
     /** Bound on the response body quoted in an error message. */
     static final int MAX_QUOTED_BODY = 512;
+
+    /** Bound on the gatekeeper's response body. A receipt with its signature is a few KiB. */
+    static final int MAX_RESPONSE_BYTES = 1 << 20;
 
     @Autowired
     public HttpGatekeeperClient(
@@ -111,7 +115,13 @@ public class HttpGatekeeperClient implements GatekeeperClient {
                 throw new IllegalStateException("swish.gatekeeper.ssl-bundle is '" + sslBundle
                         + "' but no SSL bundle registry is available");
             }
-            builder.sslContext(sslBundles.getBundle(sslBundle.trim()).createSslContext());
+            SslBundle bundle = sslBundles.getBundle(sslBundle.trim());
+            if (bundle.getOptions() != null && bundle.getOptions().isSpecified()) {
+                throw new IllegalStateException("SSL bundle '" + sslBundle.trim() + "' (swish.gatekeeper.ssl-bundle) "
+                        + "sets ciphers or enabled protocols, which are not applied to this connection; remove the "
+                        + "bundle's options or use a bundle without them");
+            }
+            builder.sslContext(bundle.createSslContext());
         }
         this.http = builder.build();
         log.info("HttpGatekeeperClient configured: base={} countryCode={} timeout={}ms",
@@ -122,18 +132,10 @@ public class HttpGatekeeperClient implements GatekeeperClient {
     public VerifyResponse verify(VerifyRequest request) throws GatekeeperException {
         URI uri = base.resolve("/v1/attestation/" + countryCode + "/verify");
         try {
-            String body = MAPPER.writeValueAsString(request);
-            HttpRequest req = HttpRequest.newBuilder(uri)
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                    .build();
-            HttpResponse<String> resp = http.send(req,
-                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<byte[]> resp = post(uri, request);
             if (resp.statusCode() != 200) {
                 throw new GatekeeperException(
-                        "Gatekeeper verify returned HTTP " + resp.statusCode() + ": " + quoted(resp.body()));
+                        "Gatekeeper verify returned HTTP " + resp.statusCode() + ": " + quoted(text(resp)));
             }
             return MAPPER.readValue(resp.body(), VerifyResponse.class);
         } catch (GatekeeperException e) {
@@ -148,18 +150,10 @@ public class HttpGatekeeperClient implements GatekeeperClient {
     public IssuanceConfirmResponse confirm(IssuanceConfirmRequest request) throws GatekeeperException {
         URI uri = base.resolve("/v1/attestation/" + countryCode + "/confirm");
         try {
-            String body = MAPPER.writeValueAsString(request);
-            HttpRequest req = HttpRequest.newBuilder(uri)
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                    .build();
-            HttpResponse<String> resp = http.send(req,
-                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<byte[]> resp = post(uri, request);
             if (resp.statusCode() != 200) {
                 throw new GatekeeperException(
-                        "Gatekeeper confirm returned HTTP " + resp.statusCode() + ": " + quoted(resp.body()));
+                        "Gatekeeper confirm returned HTTP " + resp.statusCode() + ": " + quoted(text(resp)));
             }
             return MAPPER.readValue(resp.body(), IssuanceConfirmResponse.class);
         } catch (GatekeeperException e) {
@@ -168,6 +162,23 @@ public class HttpGatekeeperClient implements GatekeeperClient {
             throw new GatekeeperException(
                     "Gatekeeper confirm call failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * POSTs {@code request} as JSON. {@code swish.gatekeeper.timeout-ms} bounds
+     * the whole exchange and {@link #MAX_RESPONSE_BYTES} the body.
+     */
+    private HttpResponse<byte[]> post(URI uri, Object request) throws IOException {
+        HttpRequest req = HttpRequest.newBuilder(uri)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(MAPPER.writeValueAsBytes(request)))
+                .build();
+        return BoundedExchange.send(http, req, MAX_RESPONSE_BYTES, timeout);
+    }
+
+    private static String text(HttpResponse<byte[]> response) {
+        return new String(response.body(), StandardCharsets.UTF_8);
     }
 
     /** For tests. */

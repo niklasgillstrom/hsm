@@ -128,10 +128,13 @@ public class IssuanceResponse {
      * Closes the error of the two anomalous stages. Until 1.7.0 both carried
      * the certificate, PEM and all, to the caller with HTTP 200, while
      * INTEGRATION_GUIDE.md says a certificate whose confirm has not closed the
-     * loop must not be delivered.
+     * loop must not be delivered. Until 1.8.0 the text also said that the
+     * certificate "is revoked if it cannot be"; nothing in this service
+     * revokes a certificate, so the text now says who has to.
      */
     static final String WITHHELD = "The certificate is not included in this response: it must not be "
-            + "delivered before the loop is closed, and is revoked if it cannot be.";
+            + "delivered before the loop is closed. Nothing revokes it by itself: if the loop cannot be closed, "
+            + "the operator has to have it revoked at the issuer.";
 
     public static IssuanceResponse rejectedLocal(VerificationResponse v) {
         return IssuanceResponse.builder()

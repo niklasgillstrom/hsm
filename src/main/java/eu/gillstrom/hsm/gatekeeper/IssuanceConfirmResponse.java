@@ -73,6 +73,29 @@ public class IssuanceConfirmResponse {
         /** Confirmation received for a verificationId not in the registry. */
         ANOMALY_UNKNOWN_VERIFICATION,
         /** Mirrors the gatekeeper's status for a confirm whose nonce did not match. */
-        ANOMALY_NONCE_MISMATCH
+        ANOMALY_NONCE_MISMATCH,
+        /**
+         * The submitted certificate, or another certificate for the same key
+         * and Swish number, is already registered under another verification.
+         * The entry confirmed is left unchanged. As the four below, added in
+         * 1.9.0, so that this enum has every status of the gatekeeper's:
+         * until 1.8.0 an answer that carried one of the five could not be
+         * deserialised. The gatekeeper sends this one and the next with HTTP
+         * 409, which {@link HttpGatekeeperClient} reports as a failed confirm
+         * call with the answer quoted, in 1.9.0 as before.
+         */
+        ANOMALY_CERTIFICATE_ALREADY_REGISTERED,
+        /**
+         * The confirmation, or the subject of the submitted certificate,
+         * names another customer (organisation number or Swish number) than
+         * the verification. The entry is left unchanged.
+         */
+        ANOMALY_CUSTOMER_MISMATCH,
+        /** Key lifecycle: the issued certificate was rotated out. Never the result of a confirmation. */
+        SUPERSEDED,
+        /** Key lifecycle: the issued certificate was revoked. Never the result of a confirmation. */
+        REVOKED,
+        /** Key lifecycle: the key was taken out of service. Never the result of a confirmation. */
+        DECOMMISSIONED
     }
 }

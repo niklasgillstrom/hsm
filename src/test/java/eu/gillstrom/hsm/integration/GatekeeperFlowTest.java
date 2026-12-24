@@ -1,7 +1,7 @@
 package eu.gillstrom.hsm.integration;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -190,21 +190,21 @@ class GatekeeperFlowTest {
     private static CertificateRequest readFixtureAsRequest(Path fixturePath) throws Exception {
         JsonNode n = MAPPER.readTree(Files.readString(fixturePath));
         CertificateRequest r = new CertificateRequest();
-        r.setCsr(n.get("csr").asText());
-        r.setHsmVendor(n.get("hsmVendor").asText());
+        r.setCsr(n.get("csr").asString());
+        r.setHsmVendor(n.get("hsmVendor").asString());
         r.setCertificateType(CertificateType.SIGNING);
         r.setOrganisationNumber("5569743098");
         r.setSwishNumber("1231015932");
         List<String> chain = new ArrayList<>();
         for (JsonNode c : n.get("attestationCertChain")) {
-            chain.add(c.asText());
+            chain.add(c.asString());
         }
         r.setAttestationCertChain(chain);
         if (n.has("attestationData") && !n.get("attestationData").isNull()) {
-            r.setAttestationData(n.get("attestationData").asText());
+            r.setAttestationData(n.get("attestationData").asString());
         }
         if (n.has("attestationSignature") && !n.get("attestationSignature").isNull()) {
-            r.setAttestationSignature(n.get("attestationSignature").asText());
+            r.setAttestationSignature(n.get("attestationSignature").asString());
         }
         return r;
     }

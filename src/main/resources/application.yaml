@@ -24,6 +24,14 @@ swish:
   limits:
     # Maximum request body, enforced by RequestSizeLimitFilter.
     max-http-request-size: ${SWISH_MAX_REQUEST_SIZE:1MB}
+    # Requests per caller, enforced by CallerRateLimitFilter before anything
+    # else runs: at most `capacity` in `period-seconds`, then 429 with
+    # Retry-After. The caller is the client certificate of the TLS connection
+    # when there is one, otherwise the address the connection comes from.
+    rate:
+      capacity: ${SWISH_RATE_LIMIT_CAPACITY:60}
+      period-seconds: ${SWISH_RATE_LIMIT_PERIOD_SECONDS:60}
+      max-tracked-callers: ${SWISH_RATE_LIMIT_MAX_TRACKED_CALLERS:10000}
   # Gatekeeper client configuration. The supervisory architecture in
   # Gillstrom (in preparation, CMLJ and CLSR) requires that the financial
   # entity's own verifier is independently witnessed by a gatekeeper
@@ -67,6 +75,18 @@ swish:
     # BANKID_NOT_A_SIGNING_KEY. Not run against a production signature
     # (CROSS_REFERENCE.md, GAP list); false switches the requirement off.
     require-signing-act: ${SWISH_BANKID_REQUIRE_SIGNING_ACT:true}
+    # The text the signatory is shown in BankID (usrVisibleData) and has to
+    # have approved, with <organisationsnummer>, <Swish-nummer> and <antal>
+    # where the request's organisation number, its Swish number and the
+    # number of certificates of the mandate stand. The signed text must be
+    # this text and nothing else, or the request is refused with
+    # BANKID_VISIBLE_TEXT_MISMATCH. A template that lacks one of the three
+    # placeholders stops the start. Empty means the built-in text:
+    #
+    #   Fullmakt för Swish-certifikat
+    #   Organisationsnummer <organisationsnummer>, Swish-nummer <Swish-nummer>
+    #   Högst <antal> certifikat
+    visible-text-template: ${SWISH_BANKID_VISIBLE_TEXT_TEMPLATE:}
 
   # Keys and CSR signature algorithms a certificate request may use. Exact
   # allow-lists; anything not named is refused with KEY_POLICY_VIOLATION.

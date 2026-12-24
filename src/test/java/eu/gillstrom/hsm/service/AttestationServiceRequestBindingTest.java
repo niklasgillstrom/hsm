@@ -46,10 +46,10 @@ class AttestationServiceRequestBindingTest {
     private static final KeyPolicy TEST_KEY_POLICY =
             new KeyPolicy("RSA-2048", KeyPolicy.DEFAULT_ALLOWED_CSR_SIGNATURE_ALGORITHMS);
 
-    /** A mandate text naming this request's organisation, Swish number and count, as BankIdConsentPolicy requires. */
+    /** The mandate text for this request's organisation, Swish number and count, as BankIdConsentPolicy requires it. */
     private static String mandateText(int count) {
-        return "Testbolaget AB (556974-3098) ger harmed Teknisk leverantor AB fullmakt att hamta (" + count
-                + ") Swish-certifikat for Swish-nummer 1231015932.";
+        return "Fullmakt f\u00f6r Swish-certifikat\nOrganisationsnummer 5569743098, Swish-nummer 1231015932\n"
+                + "H\u00f6gst " + count + " certifikat";
     }
     /** The fixture's BankID relying party (srvInfo serialNumber). */
     private static final BankIdConsentPolicy TEST_CONSENT_POLICY = new BankIdConsentPolicy("5566778899");
@@ -187,14 +187,17 @@ class AttestationServiceRequestBindingTest {
     void countNotInTheVisibleTextIsRejected() throws Exception {
         KeyPair kp = TestPki.newRsaKeyPair(2048);
         String csrPem = TestPki.csrPem(kp, "Test Supplier", kp.getPrivate());
-        // The signatory saw "(1)"; the non-visible mandate says 4.
+        // The signatory saw "H\u00f6gst 1 certifikat"; the non-visible mandate says 4.
         String sig = mandate(ORG, SWISH, 4, mandateText(1));
 
         VerificationResponse r = service.verify(request(csrPem, sig));
 
         assertThat(r.isValid()).isFalse();
-        assertThat(r.getErrors()).anyMatch(e -> e.startsWith("BANKID_VISIBLE_TEXT_MISMATCH")
-                && e.contains("(4)"));
+        assertThat(r.getErrors()).contains("BANKID_VISIBLE_TEXT_MISMATCH: the text the signatory approved is not "
+                + "the mandate text of swish.bankid.visible-text-template with the organisation number, the Swish "
+                + "number and the number of certificates of this request");
+        assertThat(service.verify(request(csrPem, mandate(ORG, SWISH, 4, mandateText(4)))).getErrors())
+                .as("the same mandate with the count the signatory saw").isEmpty();
     }
 
     @Test

@@ -1,7 +1,7 @@
 package eu.gillstrom.hsm.integration;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
@@ -101,7 +101,7 @@ class RealAttestationFixtureTest {
         JsonNode exp = MAPPER.readTree(Files.readString(YUBICO_EXPECTED));
 
         List<String> chain = readPemList(req.get("attestationCertChain"));
-        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asText());
+        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asString());
 
         YubicoVerifier verifier = new YubicoVerifier();
         YubicoVerifier.YubicoAttestationResult r =
@@ -116,7 +116,7 @@ class RealAttestationFixtureTest {
                 .isEqualTo(exp.get("publicKeyMatch").asBoolean());
         assertThat(r.getKeyOrigin())
                 .as("attested keyOrigin")
-                .isEqualTo(exp.get("keyOrigin").asText());
+                .isEqualTo(exp.get("keyOrigin").asString());
         assertThat(r.isKeyExportable())
                 .as("attested keyExportable")
                 .isEqualTo(exp.get("keyExportable").asBoolean());
@@ -125,7 +125,7 @@ class RealAttestationFixtureTest {
                 .isEqualTo(exp.get("valid").asBoolean());
         assertThat(r.getDeviceSerial())
                 .as("device serial extracted from per-device attestation CA subject")
-                .isEqualTo(exp.get("hsmSerialNumber").asText());
+                .isEqualTo(exp.get("hsmSerialNumber").asString());
     }
 
     @Test
@@ -162,10 +162,10 @@ class RealAttestationFixtureTest {
         JsonNode req = MAPPER.readTree(Files.readString(SECUROSYS_REQUEST));
         JsonNode exp = MAPPER.readTree(Files.readString(SECUROSYS_EXPECTED));
 
-        String xmlBase64 = req.get("attestationData").asText();
-        String sigBase64 = req.get("attestationSignature").asText();
+        String xmlBase64 = req.get("attestationData").asString();
+        String sigBase64 = req.get("attestationSignature").asString();
         List<String> chain = readPemList(req.get("attestationCertChain"));
-        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asText());
+        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asString());
 
         SecurosysVerifier verifier = new SecurosysVerifier();
         SecurosysVerifier.SecurosysAttestationResult r =
@@ -194,21 +194,21 @@ class RealAttestationFixtureTest {
                 .isTrue();
         assertThat(r.getKeyOrigin())
                 .as("creation attribute of the attested key")
-                .isEqualTo(exp.get("keyOrigin").asText());
+                .isEqualTo(exp.get("keyOrigin").asString());
         assertThat(r.isValid())
                 .as("overall attestation result")
                 .isEqualTo(exp.get("valid").asBoolean());
         assertThat(r.getHsmSerialNumber())
                 .as("HSM serial extracted from issuing CA subject CN")
-                .isEqualTo(exp.get("hsmSerialNumber").asText());
+                .isEqualTo(exp.get("hsmSerialNumber").asString());
     }
 
     @Test
     @EnabledIf("securosysFixturePresent")
     void securosysFixtureRejectsCsrForDifferentKey() throws Exception {
         JsonNode req = MAPPER.readTree(Files.readString(SECUROSYS_REQUEST));
-        String xmlBase64 = req.get("attestationData").asText();
-        String sigBase64 = req.get("attestationSignature").asText();
+        String xmlBase64 = req.get("attestationData").asString();
+        String sigBase64 = req.get("attestationSignature").asString();
         List<String> chain = readPemList(req.get("attestationCertChain"));
 
         KeyPair other = TestPki.newRsaKeyPair(2048);
@@ -254,7 +254,7 @@ class RealAttestationFixtureTest {
             Security.addProvider(new BouncyCastleProvider());
         }
         JsonNode req = MAPPER.readTree(Files.readString(request));
-        PKCS10CertificationRequest csr = Csrs.parse(req.get("csr").asText());
+        PKCS10CertificationRequest csr = Csrs.parse(req.get("csr").asString());
         assertThat(popValid(csr)).as("CSR signature under its own public key").isTrue();
 
         // Negative control: the same check refuses the CSR once one bit of its
@@ -267,7 +267,7 @@ class RealAttestationFixtureTest {
         assertThat(r.getErrors()).as("errors").isEmpty();
         assertThat(r.isValid()).as("valid").isTrue();
         assertThat(r.getCsrPublicKeyFingerprint())
-                .isEqualTo(MAPPER.readTree(Files.readString(expected)).get("csrPublicKeyFingerprint").asText());
+                .isEqualTo(MAPPER.readTree(Files.readString(expected)).get("csrPublicKeyFingerprint").asString());
     }
 
     private static boolean popValid(PKCS10CertificationRequest csr) throws Exception {
@@ -283,7 +283,7 @@ class RealAttestationFixtureTest {
     void yubicoFixtureIsRejectedUnderADifferentPinnedRoot() throws Exception {
         JsonNode req = MAPPER.readTree(Files.readString(YUBICO_REQUEST));
         List<String> chain = readPemList(req.get("attestationCertChain"));
-        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asText());
+        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asString());
 
         // A substitute root with the real root's exact name (CN=Yubico YubiHSM
         // Root CA) but its own key: the anchor is bound by key, not by name.
@@ -305,7 +305,7 @@ class RealAttestationFixtureTest {
     void securosysFixtureIsRejectedUnderADifferentPinnedRoot() throws Exception {
         JsonNode req = MAPPER.readTree(Files.readString(SECUROSYS_REQUEST));
         List<String> chain = readPemList(req.get("attestationCertChain"));
-        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asText());
+        PublicKey csrPublicKey = parseCsrPublicKey(req.get("csr").asString());
 
         // A substitute root with the real root's exact subject name but its own key.
         X509Certificate realIssuer = parse(chain.get(chain.size() - 1));
@@ -314,8 +314,8 @@ class RealAttestationFixtureTest {
         assertThat(substitute.getSubjectX500Principal()).isEqualTo(realIssuer.getIssuerX500Principal());
 
         SecurosysVerifier.SecurosysAttestationResult r = TestVerifiers.securosysAnchoredAt(substitute)
-                .verifySecurosysAttestation(req.get("attestationData").asText(),
-                        req.get("attestationSignature").asText(), chain, csrPublicKey);
+                .verifySecurosysAttestation(req.get("attestationData").asString(),
+                        req.get("attestationSignature").asString(), chain, csrPublicKey);
 
         assertThat(r.isChainValid()).as("chain does not validate to the substitute root").isFalse();
         assertThat(r.isValid()).isFalse();
@@ -360,7 +360,7 @@ class RealAttestationFixtureTest {
     void yubicoFixtureReportsFirmwareAndFipsIndicatorButNoFipsApprovedFlag() throws Exception {
         JsonNode req = MAPPER.readTree(Files.readString(YUBICO_REQUEST));
         YubicoVerifier.YubicoAttestationResult r = new YubicoVerifier().verifyYubicoAttestation(
-                readPemList(req.get("attestationCertChain")), parseCsrPublicKey(req.get("csr").asText()));
+                readPemList(req.get("attestationCertChain")), parseCsrPublicKey(req.get("csr").asString()));
         assertThat(r.getFirmware()).isEqualTo("2.2.0");
         // 41482.4.10 sits on the device attestation certificate (chain[1]), not on the key certificate.
         assertThat(r.getFipsIndicator()).isEqualTo(5);
@@ -440,14 +440,14 @@ class RealAttestationFixtureTest {
     /** A SIGNING request carrying the fixture's CSR and evidence, for the organisation the CSR names. */
     private static CertificateRequest certificateRequest(JsonNode req, String vendor) {
         CertificateRequest r = new CertificateRequest();
-        r.setCsr(req.get("csr").asText());
+        r.setCsr(req.get("csr").asString());
         r.setCertificateType(CertificateType.SIGNING);
         r.setHsmVendor(vendor);
         if (req.hasNonNull("attestationData")) {
-            r.setAttestationData(req.get("attestationData").asText());
+            r.setAttestationData(req.get("attestationData").asString());
         }
         if (req.hasNonNull("attestationSignature")) {
-            r.setAttestationSignature(req.get("attestationSignature").asText());
+            r.setAttestationSignature(req.get("attestationSignature").asString());
         }
         r.setAttestationCertChain(readPemList(req.get("attestationCertChain")));
         r.setOrganisationNumber(ORG);
@@ -467,7 +467,7 @@ class RealAttestationFixtureTest {
     private static List<String> readPemList(JsonNode arr) {
         List<String> out = new ArrayList<>(arr.size());
         for (JsonNode n : arr) {
-            out.add(n.asText());
+            out.add(n.asString());
         }
         return out;
     }

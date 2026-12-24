@@ -1,6 +1,6 @@
 package eu.gillstrom.hsm.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import eu.gillstrom.hsm.testsupport.TestPki;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
@@ -33,7 +33,7 @@ class KeyPolicyTest {
     void defaultAcceptsTheRealFixture() throws Exception {
         String csrPem = new ObjectMapper()
                 .readTree(Files.readString(Paths.get("examples/yubico/request.json")))
-                .get("csr").asText();
+                .get("csr").asString();
 
         assertThat(violation(KeyPolicy.defaults(), csrPem)).isNull();
     }

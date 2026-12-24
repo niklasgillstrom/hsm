@@ -116,6 +116,8 @@ class MockIssuanceClientTest {
         KeyPair subjectKeyPair = TestPki.newRsaKeyPair(2048);
         CertificateRequest request = new CertificateRequest();
         request.setCsr(TestPki.csrPem(subjectKeyPair, "mock-subject", subjectKeyPair.getPrivate()));
+        request.setOrganisationNumber("5569743098");
+        request.setSwishNumber("1231015932");
 
         IssuedCertificate issued = client.issue(request, "verification-id");
 
@@ -147,6 +149,8 @@ class MockIssuanceClientTest {
                 .replace("CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST");
         eu.gillstrom.hsm.model.CertificateRequest request = new eu.gillstrom.hsm.model.CertificateRequest();
         request.setCsr(pem);
+        request.setOrganisationNumber("5569743098");
+        request.setSwishNumber("1231015932");
 
         var issued = client.issue(request, "VID");
 
@@ -154,5 +158,45 @@ class MockIssuanceClientTest {
                 .generateCertificate(new java.io.ByteArrayInputStream(
                         issued.certificatePem().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         org.assertj.core.api.Assertions.assertThat(cert.getPublicKey().getEncoded()).isEqualTo(kp.getPublic().getEncoded());
+    }
+
+    /**
+     * The subject is that of a Swish customer certificate, C=SE, O=organisation
+     * number, CN=Swish number (1.9.0): the gatekeeper compares the two numbers
+     * with those of the verification. Until 1.8.0 it was CN=mock-issued, O=hsm,
+     * L=test for every customer.
+     */
+    @Test
+    void theCertificateNamesTheCustomerAsASwishCertificateDoes() throws Exception {
+        MockIssuanceClient client = new MockIssuanceClient();
+        client.init();
+
+        X509Certificate leaf = issueFor(client);
+
+        assertThat(leaf.getSubjectX500Principal().getName()).isEqualTo("CN=1231015932,O=5569743098,C=SE");
+        org.bouncycastle.asn1.x500.X500Name subject =
+                org.bouncycastle.asn1.x500.X500Name.getInstance(leaf.getSubjectX500Principal().getEncoded());
+        assertThat(subject.getRDNs()).as("three attributes, country first, as Getswish issues it").hasSize(3);
+        assertThat(subject.getRDNs()[0].getFirst().getType())
+                .isEqualTo(org.bouncycastle.asn1.x500.style.BCStyle.C);
+    }
+
+    @Test
+    void aRequestWithoutEitherNumberIsNotIssuedFor() throws Exception {
+        MockIssuanceClient client = new MockIssuanceClient();
+        client.init();
+        KeyPair key = TestPki.newRsaKeyPair(2048);
+        String[][] numbers = {{null, "1231015932"}, {" ", "1231015932"}, {"5569743098", null}, {"5569743098", ""}};
+
+        for (String[] pair : numbers) {
+            CertificateRequest request = new CertificateRequest();
+            request.setCsr(TestPki.csrPem(key, "mock-subject", key.getPrivate()));
+            request.setOrganisationNumber(pair[0]);
+            request.setSwishNumber(pair[1]);
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> client.issue(request, "verification-id"))
+                    .isInstanceOf(IssuanceException.class)
+                    .hasMessage("Mock issuance failed: the request names no organisation number or no Swish number");
+        }
     }
 }

@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslBundles;
+import org.springframework.boot.ssl.SslOptions;
 
 import javax.net.ssl.SSLContext;
 import java.net.InetSocketAddress;
@@ -104,5 +105,87 @@ class HttpGatekeeperClientTransportTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    /** A bundle's ciphers or protocols are not applied here, so a bundle that sets them is refused. */
+    @Test
+    void anSslBundleThatSetsCiphersOrProtocolsIsRefused() throws Exception {
+        SslBundle bundle = mock(SslBundle.class);
+        when(bundle.createSslContext()).thenReturn(SSLContext.getDefault());
+        SslBundles bundles = mock(SslBundles.class);
+        when(bundles.getBundle("gatekeeper")).thenReturn(bundle);
+
+        when(bundle.getOptions()).thenReturn(SslOptions.of(null, java.util.Set.of("TLSv1.3")));
+        assertThatThrownBy(() -> new HttpGatekeeperClient("https://gatekeeper.test", "SE", 1000, false,
+                " gatekeeper ", bundles)).isInstanceOf(IllegalStateException.class)
+                .hasMessageStartingWith("SSL bundle 'gatekeeper' (swish.gatekeeper.ssl-bundle) sets ciphers or "
+                        + "enabled protocols");
+
+        when(bundle.getOptions()).thenReturn(SslOptions.NONE);
+        assertThatCode(() -> new HttpGatekeeperClient("https://gatekeeper.test", "SE", 1000, false,
+                "gatekeeper", bundles)).doesNotThrowAnyException();
+    }
+
+    /** Until 1.8.0 the timeout ended with the response headers and the body had no limit. */
+    @Test
+    void theTimeoutAndTheSizeLimitCoverTheWholeAnswer() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.createContext("/v1/attestation/SE/verify", exchange -> {
+            exchange.sendResponseHeaders(200, 100_000);
+            try {
+                for (int i = 0; i < 200; i++) {
+                    exchange.getResponseBody().write(' ');
+                    exchange.getResponseBody().flush();
+                    Thread.sleep(50);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        byte[] large = new byte[HttpGatekeeperClient.MAX_RESPONSE_BYTES + 1];
+        server.createContext("/v1/attestation/SE/confirm", exchange -> {
+            exchange.sendResponseHeaders(200, large.length);
+            exchange.getResponseBody().write(large);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort();
+            HttpGatekeeperClient impatient = new HttpGatekeeperClient(url, "SE", 300, true, "", (SslBundles) null);
+            assertThatThrownBy(() -> impatient.verify(VerifyRequest.builder().build()))
+                    .isInstanceOf(GatekeeperException.class)
+                    .hasMessage("Gatekeeper verify call failed: no complete answer within 300 ms");
+            HttpGatekeeperClient patient = new HttpGatekeeperClient(url, "SE", 20_000, true, "", (SslBundles) null);
+            assertThatThrownBy(() -> patient.confirm(IssuanceConfirmRequest.builder().build()))
+                    .isInstanceOf(GatekeeperException.class)
+                    .hasMessage("Gatekeeper confirm call failed: the answer exceeds 1048576 bytes");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void theRequestIsJsonAndAsksForJson() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            seen.add(exchange.getRequestMethod());
+            seen.add(exchange.getRequestHeaders().getFirst("Content-Type"));
+            seen.add(exchange.getRequestHeaders().getFirst("Accept"));
+            seen.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(200, 2);
+            exchange.getResponseBody().write("{}".getBytes(StandardCharsets.UTF_8));
+            exchange.close();
+        });
+        server.start();
+        try {
+            new HttpGatekeeperClient("http://127.0.0.1:" + server.getAddress().getPort(), "SE", 5000, true, "",
+                    (SslBundles) null).verify(VerifyRequest.builder().hsmVendor("Åkes HSM").build());
+        } finally {
+            server.stop(0);
+        }
+        assertThat(seen).hasSize(4).startsWith("POST", "application/json", "application/json");
+        assertThat(seen.get(3)).contains("\"hsmVendor\":\"Åkes HSM\"");
     }
 }

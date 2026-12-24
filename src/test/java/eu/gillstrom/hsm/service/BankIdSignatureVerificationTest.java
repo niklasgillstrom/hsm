@@ -32,6 +32,64 @@ class BankIdSignatureVerificationTest {
         service = new BankIdService(fx.anchors());
     }
 
+    /** A clock that says {@code first} once, when the service reads its start time, and the time after that. */
+    private static java.time.Clock firstThenNow(java.time.Instant first) {
+        java.util.concurrent.atomic.AtomicBoolean start = new java.util.concurrent.atomic.AtomicBoolean(true);
+        return new java.time.Clock() {
+            public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+            public java.time.Instant instant() {
+                return start.getAndSet(false) ? first : java.time.Instant.now();
+            }
+        };
+    }
+
+    /** A service that started an hour ago, for tests of how old a signature may be. */
+    private BankIdService startedAnHourAgo() {
+        return new BankIdService(fx.anchors(), firstThenNow(java.time.Instant.now().minusSeconds(3600)),
+                java.time.Duration.ofMinutes(15));
+    }
+
+    // ------------------------------------------------------------------
+    // A signature from before the service started (1.9.0)
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("A signature whose OCSP response was produced before the service started is refused")
+    void aSignatureFromBeforeTheStartIsRefused() throws Exception {
+        // The service starts 0.7 s into a second, a minute ago.
+        java.time.Instant startSecond = java.time.Instant.now().minusSeconds(60)
+                .truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BankIdService restarted = new BankIdService(fx.anchors(), firstThenNow(startSecond.plusMillis(700)),
+                java.time.Duration.ofMinutes(15));
+        String sig = fx.signedResponseBase64("Jag godkanner avtalet");
+        java.time.Instant before = startSecond.minusSeconds(1);
+
+        BankIdService.BankIdResult r = restarted.verify(sig, fx.ocspProducedAt(sig, Date.from(before)));
+
+        assertThat(r.isValid()).isFalse();
+        assertThat(r.getError()).contains("BANKID_SIGNATURE_BEFORE_START: the OCSP response was produced at "
+                + before + ", before this service started at " + startSecond + ". Which signatures have been used "
+                + "is not known from before the start, so the signature is refused; a new one is needed");
+        // Until 1.8.0 it verified, and a restart had emptied the record of used signatures.
+        assertThat(restarted.verify(sig, fx.ocspProducedAt(sig, Date.from(startSecond))).isValid())
+                .as("produced in the second the service started in: OCSP times carry no fraction").isTrue();
+        assertThat(restarted.verify(sig, fx.ocspProducedAt(sig, Date.from(startSecond.plusSeconds(30)))).isValid())
+                .as("produced after the start").isTrue();
+    }
+
+    @Test
+    @DisplayName("A signature that is both too old and from before the start is reported as too old")
+    void tooOldIsReportedBeforeBeforeStart() throws Exception {
+        String sig = fx.signedResponseBase64("Jag godkanner avtalet");
+        Date sixteenMinutesAgo = new Date(System.currentTimeMillis() - 16 * 60_000L);
+
+        BankIdService.BankIdResult r = service.verify(sig, fx.ocspProducedAt(sig, sixteenMinutesAgo));
+
+        assertThat(r.isValid()).isFalse();
+        assertThat(r.getError()).contains("BANKID_SIGNATURE_TOO_OLD").doesNotContain("BANKID_SIGNATURE_BEFORE_START");
+    }
+
     @Test
     @DisplayName("Valid signature, chain and OCSP response are accepted")
     void happyPath() throws Exception {
@@ -48,6 +106,7 @@ class BankIdSignatureVerificationTest {
     void theResultReportsWhatWasVerified() throws Exception {
         String sig = fx.signedResponseBase64("Jag godkanner avtalet");
         java.util.Date producedAt = new java.util.Date((System.currentTimeMillis() / 1000 - 60) * 1000);
+        BankIdService service = startedAnHourAgo();
 
         BankIdService.BankIdResult r = service.verify(sig, fx.ocspProducedAt(sig, producedAt));
 
@@ -346,6 +405,7 @@ class BankIdSignatureVerificationTest {
     void staleProducedAtIsRejected() throws Exception {
         String sig = fx.signedResponseBase64("Jag godkanner avtalet");
         Date sixteenMinutesAgo = new Date(System.currentTimeMillis() - 16 * 60_000L);
+        BankIdService service = startedAnHourAgo();
         BankIdService.BankIdResult r = service.verify(sig, fx.ocspProducedAt(sig, sixteenMinutesAgo));
 
         assertThat(r.isValid()).isFalse();

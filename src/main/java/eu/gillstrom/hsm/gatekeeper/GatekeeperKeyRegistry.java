@@ -95,6 +95,9 @@ public class GatekeeperKeyRegistry {
                 + "(public key algorithm {}, subject DN {})",
                 fp, certificate.getPublicKey().getAlgorithm(),
                 certificate.getSubjectX500Principal().getName());
+        // Reported, never refused: a pinned certificate is trusted by its fingerprint (1.9.0).
+        PinnedCertificateValidity.warning(certificate, "swish.gatekeeper.trusted-keys", java.time.Instant.now())
+                .ifPresent(log::warn);
         return fp;
     }
 

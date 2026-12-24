@@ -1,3 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!--
+    OWASP Dependency-Check suppression file for hsm.
+
+    Suppress entries here ONLY when a CVE is a confirmed false positive in this
+    project's threat model. Each suppression MUST include a notes field that
+    explains (a) why the CVE does not apply, and (b) the date and reviewer who
+    made the decision. Suppressions are reviewed annually as part of the DORA
+    Article 9 ICT risk management cycle.
+-->
 <suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+    <suppress>
+        <notes><![CDATA[
+        CVE-2026-144292 and CVE-2026-140391 (DOMPurify, bypass of the option SAFE_FOR_TEMPLATES). Reported by
+        RetireJS for DOMPurify 3.4.17 in swagger-ui-bundle.js and swagger-ui-es-bundle.js of swagger-ui 5.36.0,
+        the latest release, so there is no swagger-ui with a fixed DOMPurify to move to. Both concern the option
+        SAFE_FOR_TEMPLATES. swagger-ui calls DOMPurify.sanitize in one place and passes ADD_ATTR, FORBID_TAGS,
+        ALLOW_DATA_ATTR and FORBID_ATTR, not that option (read in the bundles 2026-12-22). In addition, hsm
+        serves the files in the dev profile only: outside it the swagger-ui and /webjars paths answer 404
+        (tested in the default profile, 2026-12-22).
+        Decision 2026-12-22, reviewer Niklas Gillström. Re-review when swagger-ui changes version.
+        ]]></notes>
+        <packageUrl regex="true">^pkg:javascript/DOMPurify@3\.4\.17$</packageUrl>
+        <cve>CVE-2026-144292</cve>
+        <cve>CVE-2026-140391</cve>
+    </suppress>
 </suppressions>

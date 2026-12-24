@@ -1,8 +1,7 @@
 package eu.gillstrom.hsm.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import eu.gillstrom.hsm.gatekeeper.ConfirmationCanonicalizer;
 import eu.gillstrom.hsm.gatekeeper.GatekeeperKeyRegistry;
 import eu.gillstrom.hsm.gatekeeper.IssuanceConfirmResponse;
@@ -69,8 +68,9 @@ class IssuanceResponseTest {
         assertThat(r.getConfirmResponse()).isNull();
         assertThat(r.getErrors()).containsExactly("Certificate issued but gatekeeper confirm call failed: timeout. "
                 + "The supervisory loop is open; follow up with the operating NCA. The certificate is not "
-                + "included in this response: it must not be delivered before the loop is closed, and is "
-                + "revoked if it cannot be.");
+                + "included in this response: it must not be delivered before the loop is closed. Nothing "
+                + "revokes it by itself: if the loop cannot be closed, the operator has to have it revoked at "
+                + "the issuer.");
         assertThat(json(r)).doesNotContain("BEGIN CERTIFICATE");
     }
 
@@ -87,7 +87,8 @@ class IssuanceResponseTest {
         assertThat(r.getErrors()).containsExactly("Certificate issued but the gatekeeper confirm did not close "
                 + "the supervisory loop: loopClosed=false. Treat as an anomaly; follow up with the operating NCA. "
                 + "The certificate is not included in this response: it must not be delivered before the loop "
-                + "is closed, and is revoked if it cannot be.");
+                + "is closed. Nothing revokes it by itself: if the loop cannot be closed, the operator has to "
+                + "have it revoked at the issuer.");
         assertThat(json(r)).doesNotContain("BEGIN CERTIFICATE");
     }
 
@@ -169,7 +170,7 @@ class IssuanceResponseTest {
     }
 
     private static String json(IssuanceResponse r) throws Exception {
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper mapper = new ObjectMapper();
         JsonNode tree = mapper.valueToTree(r);
         // The receipt and the confirmation carry the gatekeeper's certificate, not the issued one.
         return tree.path("certificate").toString();

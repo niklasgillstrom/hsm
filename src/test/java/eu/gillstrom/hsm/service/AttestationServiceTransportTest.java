@@ -36,22 +36,23 @@ class AttestationServiceTransportTest {
     private static final KeyPolicy TEST_KEY_POLICY =
             new KeyPolicy("RSA-2048", KeyPolicy.DEFAULT_ALLOWED_CSR_SIGNATURE_ALGORITHMS);
 
-    /** A mandate text naming this request's organisation, Swish number and count, as BankIdConsentPolicy requires. */
+    /** The mandate text for this request's organisation, Swish number and count, as BankIdConsentPolicy requires it. */
     private static String mandateText(int count) {
-        return "Testbolaget AB (556974-3098) ger harmed Teknisk leverantor AB fullmakt att hamta (" + count
-                + ") Swish-certifikat for Swish-nummer 1231015932.";
+        return "Fullmakt f\u00f6r Swish-certifikat\nOrganisationsnummer 5569743098, Swish-nummer 1231015932\n"
+                + "H\u00f6gst " + count + " certifikat";
     }
     /** The fixture's BankID relying party (srvInfo serialNumber). */
     private static final BankIdConsentPolicy TEST_CONSENT_POLICY = new BankIdConsentPolicy("5566778899");
 
     private BankIdFixture fx;
-    private MockIssuanceClient issuance;
+    private eu.gillstrom.hsm.issuance.IssuanceClient issuance;
 
     @BeforeEach
     void setUp() throws Exception {
         fx = new BankIdFixture();
-        issuance = new MockIssuanceClient();
-        issuance.init();
+        MockIssuanceClient mockIssuance = new MockIssuanceClient();
+        mockIssuance.init();
+        issuance = mockIssuance;
     }
 
     @Test
@@ -89,6 +90,23 @@ class AttestationServiceTransportTest {
         assertThat(r.getStage().name()).isEqualTo("ISSUED_TRANSPORT_NOT_SUPERVISED");
         assertThat(r.getVerifyReceipt()).isNull();
         assertThat(r.getConfirmResponse()).isNull();
+    }
+
+    @Test
+    @DisplayName("A failed TRANSPORT issuance without a message is answered with a reason, not with a failure")
+    void aFailedTransportIssuanceWithoutAMessageIsAnswered() throws Exception {
+        // Until 1.8.0 the answer could not be built and the call ended in a NullPointerException.
+        issuance = (request, verificationId) -> {
+            throw new eu.gillstrom.hsm.issuance.IssuanceException(null);
+        };
+        AttestationService service = service(
+                (pnr, org, swish) -> SignatoryRightsVerifier.Result.authorised("test"));
+
+        IssuanceResponse r = service.verifyAndIssue(boundTransportRequest());
+
+        assertThat(r.isIssued()).isFalse();
+        assertThat(r.getStage()).isEqualTo(IssuanceResponse.Stage.REJECTED_ISSUANCE_FAILED);
+        assertThat(r.getErrors()).containsExactly("ISSUANCE_FAILED");
     }
 
     @Test

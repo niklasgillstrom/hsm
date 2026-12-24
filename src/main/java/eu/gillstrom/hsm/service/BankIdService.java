@@ -175,10 +175,22 @@ public class BankIdService {
     private final Duration maxSignatureAge;
 
     /**
+     * When this service started, to the whole second (an OCSP time carries
+     * no fraction of one). A signature whose OCSP response was produced
+     * before it is refused (1.9.0): the record of used signatures below is
+     * held in memory and is empty at start, so until 1.8.0 a restart made
+     * every signature of the last {@code max-signature-age} usable again for
+     * its full mandate.
+     */
+    private final Instant startedAt;
+
+    /**
      * BankID signatures used for issuance, keyed by SHA-256 of the signature
      * as submitted: how many issuances each has had, and the time after which
      * it is too old to verify anyway and is dropped. Held in memory: a deployment with several
-     * instances needs a shared store to refuse a replay across them.
+     * instances needs a shared store to refuse a replay across them. A
+     * restart empties it, which is why a signature from before the start is
+     * refused ({@link #startedAt}).
      */
     private final java.util.concurrent.ConcurrentHashMap<String, Use> consumed =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -212,6 +224,7 @@ public class BankIdService {
         this.bankIdTrustAnchors = Set.copyOf(trustAnchors);
         this.clock = clock;
         this.maxSignatureAge = maxSignatureAge;
+        this.startedAt = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
     }
 
     /**
@@ -243,6 +256,24 @@ public class BankIdService {
     }
 
     private record Use(int used, Instant expiry) {
+    }
+
+    /** The JDK's name for XML Signature secure validation. */
+    static final String SECURE_VALIDATION = "org.jcp.xml.dsig.secureValidation";
+
+    /**
+     * The context an XML signature is validated in, with secure validation
+     * switched on by name (1.9.0). Secure validation refuses, among other
+     * things, XSLT transforms, references that resolve outside the document,
+     * weak digest and signature algorithms and more than thirty references.
+     * It is the JDK's default since Java 17, but that default can be turned
+     * off for the whole process with a system property of the same name;
+     * set on the context, it holds whatever the process was started with.
+     */
+    static DOMValidateContext validateContext(java.security.PublicKey key, org.w3c.dom.Node signatureNode) {
+        DOMValidateContext context = new DOMValidateContext(KeySelector.singletonKeySelector(key), signatureNode);
+        context.setProperty(SECURE_VALIDATION, Boolean.TRUE);
+        return context;
     }
 
     /** For tests: how many consumed signatures are remembered. */
@@ -510,7 +541,9 @@ public class BankIdService {
             return result;
 
         } catch (Exception e) {
-            log.warn("BankID verification failed: {}", e.getMessage(), e);
+            // One line and no stack trace: the exception comes from the caller's own
+            // signature, and a trace of some forty lines for each malformed one fills the log.
+            log.warn("BankID verification failed: {}", eu.gillstrom.hsm.util.LogText.of(e.getMessage()));
             return BankIdResult.invalid("Parse error: " + e.getMessage());
         }
     }
@@ -582,9 +615,7 @@ public class BankIdService {
                 return "Multiple bankIdSignedData elements present — ambiguous";
             }
 
-            DOMValidateContext ctx = new DOMValidateContext(
-                    KeySelector.singletonKeySelector(userCert.getPublicKey()),
-                    signatureNode);
+            DOMValidateContext ctx = validateContext(userCert.getPublicKey(), signatureNode);
             XMLSignatureFactory factory = XMLSignatureFactory.getInstance("DOM");
             XMLSignature signature = factory.unmarshalXMLSignature(ctx);
             boolean ok = signature.validate(ctx);
@@ -885,6 +916,11 @@ public class BankIdService {
                     out.errors.add("BANKID_SIGNATURE_TOO_OLD: the OCSP response was produced at "
                             + out.producedAt + ", more than " + maxSignatureAge
                             + " (swish.bankid.max-signature-age) ago");
+                } else if (out.producedAt.isBefore(startedAt)) {
+                    out.errors.add("BANKID_SIGNATURE_BEFORE_START: the OCSP response was produced at "
+                            + out.producedAt + ", before this service started at " + startedAt
+                            + ". Which signatures have been used is not known from before the start, so the "
+                            + "signature is refused; a new one is needed");
                 }
             }
 

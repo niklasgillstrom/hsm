@@ -82,7 +82,7 @@ The companion repository `gatekeeper` carries the supervisory side and includes 
   "bankIdCertificateCount": 3,
   "bankIdPersonalNumber": "19880807****",
   "bankIdName": "Test Testsson",
-  "bankIdUsrVisibleData": "Bolagsnamn AB (556954-1234) ger härmed Teknisk leverantör AB (556964-1234) fullmakt att hämta fyra (4) Swish-certifikat för Swish-nummer 1234567890 kopplat till TL-nummer 9876543210.",
+  "bankIdUsrVisibleData": "Fullmakt för Swish-certifikat\nOrganisationsnummer 5569541234, Swish-nummer 1234567890\nHögst 4 certifikat",
   "bankIdUsrNonVisibleData": "hsm-mandate:v1;org=5569541234;swish=1234567890;count=4",
   "bankIdRelyingPartyName": "Teknisk leverantör AB",
   "bankIdRelyingPartyOrgNumber": "5569641234",
@@ -118,7 +118,7 @@ The companion repository `gatekeeper` carries the supervisory side and includes 
   "bankIdCertificateCount": 3,
   "bankIdPersonalNumber": "19880807****",
   "bankIdName": "Test Testsson",
-  "bankIdUsrVisibleData": "Bolagsnamn AB (556954-1234) ger härmed Teknisk leverantör AB (556964-1234) fullmakt att hämta fyra (4) Swish-certifikat för Swish-nummer 1234567890 kopplat till TL-nummer 9876543210.",
+  "bankIdUsrVisibleData": "Fullmakt för Swish-certifikat\nOrganisationsnummer 5569541234, Swish-nummer 1234567890\nHögst 4 certifikat",
   "bankIdUsrNonVisibleData": "hsm-mandate:v1;org=5569541234;swish=1234567890;count=4",
   "bankIdRelyingPartyName": "Teknisk leverantör AB",
   "bankIdRelyingPartyOrgNumber": "5569641234",
@@ -160,7 +160,9 @@ Phase 2 — Gatekeeper.verify (GatekeeperClient.verify, supervisory cross-check)
       │   supplier, key purpose and HSM vendor, with key properties of a compliant key
       │   One of the BankID mandate's `count` issuances is used
       │
-      ├─ call failed → stage=REJECTED_GATEKEEPER_VERIFY_FAILED
+      ├─ call failed → stage=REJECTED_GATEKEEPER_VERIFY_FAILED (also the gatekeeper's
+      │   409 KEY_ALREADY_REGISTERED, since gatekeeper 1.9.0: the key already has a
+      │   certificate for this Swish number, and a renewal takes a new key)
       ├─ compliant=false → stage=REJECTED_GATEKEEPER_NOT_COMPLIANT
       ├─ signature invalid → stage=REJECTED_GATEKEEPER_RECEIPT_INVALID
       ├─ receipt approves a different key → stage=REJECTED_RECEIPT_KEY_MISMATCH
@@ -174,6 +176,8 @@ Phase 3 — Issuance (IssuanceClient.issue, certificate produced)
       │   IssuedCertificate carries verifyReceiptId binding it to the VerifyResponse
       │
       ├─ issuance failure → stage=REJECTED_ISSUANCE_FAILED, confirm sent with issued=false
+      │   and the reason (ISSUANCE_FAILED when the failure gives none; gatekeeper 1.9.0
+      │   refuses a non-issuance without a reason)
       │
       ▼
 Phase 4 — Gatekeeper.confirm (GatekeeperClient.confirm, supervisory closure)
@@ -185,7 +189,8 @@ Phase 4 — Gatekeeper.confirm (GatekeeperClient.confirm, supervisory closure)
       ├─ confirm fails after issuance → stage=ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED
       │   (anomalous state — the certificate exists but the registry could not be
       │    closed; flagged for supervisory review, the certificate must be revoked
-      │    unless the failure is shown to be transport-level only; since 1.8.0 the
+      │    by the operator at the issuer, since nothing here revokes it, unless the
+      │    failure is shown to be transport-level only; since 1.8.0 the
       │    response names the certificate — serial number, issuer, issuance id —
       │    and does not contain it)
       ├─ confirm answered but does not close the loop (signature not under a
@@ -213,13 +218,15 @@ The gatekeeper and issuance components are pluggable via `application.yaml` / en
 | `swish.gatekeeper.mode` | `fail-closed` | `http` |
 | `swish.gatekeeper.url` | unset (fail-closed) | NCA gatekeeper base URL, e.g. `https://dora-api.fi.se`; the client appends `/v1/attestation/{countryCode}/verify` and `/confirm`. Must be `https://` |
 | `swish.gatekeeper.allow-insecure-http` | `false` | `true` only for a local development run against a gatekeeper without TLS |
-| `swish.gatekeeper.ssl-bundle` | empty (JVM defaults) | name of a Spring Boot SSL bundle (`spring.ssl.bundle.*`) holding the trust store for the gatekeeper's certificate and the key store for the FE's mTLS client certificate |
+| `swish.gatekeeper.ssl-bundle` | empty (JVM defaults) | name of a Spring Boot SSL bundle (`spring.ssl.bundle.*`) holding the trust store for the gatekeeper's certificate and the key store for the FE's mTLS client certificate. A bundle that sets ciphers or enabled protocols stops start-up *(since 1.9.0)*: they are not applied to this connection, and until 1.8.0 they were silently ignored |
 | `swish.gatekeeper.signature-algorithm` | `SHA256withRSA` | the JCA algorithm the gatekeeper signs receipts with (its `gatekeeper.signing.algorithm`); one of `SHA256withRSA`, `SHA384withRSA`, `SHA512withRSA`, `SHA256withECDSA`, `SHA384withECDSA`, `SHA512withECDSA`, `Ed25519`, by exact name, and any other value stops start-up (until 1.7.0 only names beginning with SHA1 or MD5 were refused, so `MD2withRSA`, `NONEwithRSA` and the OID of any algorithm were accepted) |
-| `swish.gatekeeper.country-code` | `SE` | ISO 3166-1 alpha-2 of the operating NCA |
-| `swish.gatekeeper.timeout-ms` | `5000` | site policy |
-| `swish.gatekeeper.trusted-keys` | empty | newline- or comma-separated PEM certificates of authoritative gatekeeper signing keys, including retired keys still relevant for receipts within the DORA Article 28(6) 5-year retention window |
+| `swish.gatekeeper.country-code` | `SE` | ISO 3166-1 alpha-2 of the operating NCA; it has to be one of the codes the gatekeeper serves (`gatekeeper.country-codes`, `SE` unless set), or the gatekeeper answers 400 *(gatekeeper 1.9.0)* |
+| `swish.gatekeeper.timeout-ms` | `5000` | site policy; the time for one call to the gatekeeper from connecting to the last byte of the answer *(since 1.9.0; until then it ended with the response headers)*. An answer over 1 MiB is refused |
+| `swish.gatekeeper.trusted-keys` | empty | newline- or comma-separated PEM certificates of authoritative gatekeeper signing keys, including retired keys still relevant for receipts within the DORA Article 28(6) 5-year retention window. A certificate is trusted by its fingerprint, not by its dates: one that has expired, is not yet valid or has 30 days or less left is reported at WARN at start and trusted as before *(since 1.9.0)* |
 | `swish.limits.max-http-request-size` | `1MB` | maximum request body (`RequestSizeLimitFilter`); larger requests are answered 413 when they declare a `Content-Length`; a chunked body is cut off once it passes the cap |
+| `swish.limits.rate.capacity` / `.period-seconds` / `.max-tracked-callers` | `60` / `60` / `10000` | requests per caller (`CallerRateLimitFilter`, since 1.9.0): at most `capacity` in `period-seconds`, then 429 with `Retry-After`. The caller is the client certificate of the TLS connection when there is one, otherwise the address the connection comes from; no request header is read for it. `SWISH_RATE_LIMIT_CAPACITY`, `SWISH_RATE_LIMIT_PERIOD_SECONDS`, `SWISH_RATE_LIMIT_MAX_TRACKED_CALLERS`. Until 1.8.0 there was no limit |
 | `swish.bankid.max-signature-age` | `PT15M` | ISO-8601 duration; a BankID signature whose OCSP `producedAt` is older is refused with `BANKID_SIGNATURE_TOO_OLD` |
+| `swish.bankid.visible-text-template` | empty (the built-in three lines, see "BankID mandate") | the text the signatory is shown and has to have approved, with `<organisationsnummer>`, `<Swish-nummer>` and `<antal>`; since 1.9.0. A template that lacks one of the three stops start-up. `SWISH_BANKID_VISIBLE_TEXT_TEMPLATE` |
 | `swish.caller-binding` | `required` (`off` in `application-dev.yaml`) | `required` — the caller's mTLS transport certificate must match the request (`CallerPolicy`): a 123 certificate its Swish and organisation numbers, a 987 certificate the BankID relying party; otherwise `CALLER_NOT_BOUND`, or `CALLER_CERTIFICATE_MISSING` without one. Needs `server.ssl.client-auth=need` with the Swish CA in `server.ssl.trust-store` |
 | `swish.bankid.allowed-relying-parties` | empty (every request refused, logged at `WARN`) | comma-separated organisation numbers of the BankID relying parties (the technical suppliers) whose BankID orders may authorise a request; any other is refused with `BANKID_RELYING_PARTY_NOT_ALLOWED` |
 | `swish.bankid.require-signing-act` | `true` | the BankID signature must be that of a signing order: `clientInfo/funcId` in the signed data is `Signing` (`BANKID_NOT_A_SIGNING_ACT`) and the signatory's certificate asserts the nonRepudiation key usage (`BANKID_NOT_A_SIGNING_KEY`); `false` accepts the signature of an identification as well, as until 1.7.0 |
@@ -227,7 +234,7 @@ The gatekeeper and issuance components are pluggable via `application.yaml` / en
 | `swish.key-policy.require-fips-approved-mode` | `false` | `true` only if every signing key must come from an HSM whose attestation states FIPS-approved mode. Since 1.7.0; `SWISH_KEY_POLICY_REQUIRE_FIPS_APPROVED_MODE`. Only a Yubico attestation can meet it (`FIPS_APPROVED_MODE_NOT_ATTESTED` otherwise); every other vendor is refused with `FIPS_MODE_NOT_IN_ATTESTATION_FORMAT`, and so is the reference YubiHSM 2, which carries no FIPS-approved flag |
 | `swish.trust-anchors.<key>` | empty (pinned anchor) | path of a PEM file replacing a pinned trust anchor, obtained from the manufacturer; keys `yubico`, `securosys`, `marvell`, `google-owner`, `thales`, `crypto4a`, `fortanix`, `entrust`. Since 1.7.0; `SWISH_TRUST_ANCHOR_<KEY>` (e.g. `SWISH_TRUST_ANCHOR_GOOGLE_OWNER`). See "Replacing a trust anchor" under Production |
 | `swish.key-policy.allowed-csr-signature-algorithms` | `SHA256withRSA,SHA384withRSA,SHA512withRSA` | comma-separated allow-list of JCA names for the CSR's own signature; SHA-1 and MD5 are refused |
-| `swish.issuance.mode` | `mock` | replace with custom `IssuanceClient` against the Getswish CA |
+| `swish.issuance.mode` | `mock` | replace with custom `IssuanceClient` against the Getswish CA. The built-in test issuer names the customer in the subject as Getswish does, `C=SE, O=<organisation number>, CN=<Swish number>` *(since 1.9.0; `CN=mock-issued, O=hsm, L=test` until 1.8.0)*: gatekeeper 1.9.0 compares the two numbers with the verification and registers no certificate that names another customer |
 | `swish.bankid.allow-test-root` | `false` (`true` in `application-dev.yaml`) | `false` — the `Test BankID Root CA v1 Test` anchor is trusted only when this is `true` |
 | `swish.issuance.mock.ca-keystore` / `-password` / `ca-alias` | empty | only for local runs: PKCS12 keystore holding the mock issuing CA, so a local gatekeeper can trust it; empty means a fresh CA per start-up |
 
@@ -276,14 +283,22 @@ hsm-mandate:v1;org=<organisationNumber>;swish=<swishNumber>;count=<1..99>
 ```
 
 - `<organisationNumber>` (10 or 12 digits) and `<swishNumber>` (10 digits) must equal the values sent in each request, verbatim.
-- `<count>` is the number of certificates the signatory authorises. The visible text must state the same number in parentheses, as in "fyra (4) Swish-certifikat" (`BankIdConsentPolicy`).
+- `<count>` is the number of certificates the signatory authorises. The visible text states the same number (`BankIdConsentPolicy`, below).
 - The string is UTF-8 encoded and base64 encoded once, into the BankID sign order's `userNonVisibleData` parameter. It comes back base64-encoded in the `usrNonVisibleData` element of the signature XML; `BankIdService` decodes that layer and reads the mandate. Anything other than exactly this format is no mandate (`BANKID_NOT_BOUND_TO_REQUEST`).
 
 The signature is collected once, and the technical supplier then makes one call per certificate, creating each CSR just before its call. A CSR therefore cannot be named in the mandate, and one signature serves up to `count` requests with different CSRs. 1.4.0–1.5.0 bound each signature to one CSR (`hsm-csr:v1;org=…;swish=…;csr-sha256=…`), which allowed one key per signature, contrary to a mandate for several certificates, but did not limit how often that key was issued; that format is no longer accepted. What bounds a signature now: the count, the age limit below, the allowed relying parties and the caller's transport certificate (`CallerPolicy`), so only the company itself or the technical supplier that collected the signature can use it.
 
-A BankID signature is accepted only while it is fresh: the OCSP response's `producedAt` (the signing time) must be at most `swish.bankid.max-signature-age` old (default 15 minutes) and, like the entry's `thisUpdate`, no more than 5 minutes in the future. BankID's OCSP responses carry no `nextUpdate` (the production example above has none), so this is the only age limit. A signature authorises `count` issuances: `verifyAndIssue` uses one just before issuing, and an issuance beyond the count is refused with `REJECTED_BANKID_ALREADY_USED`. The record of used signatures is held in memory for as long as the signature is fresh; several instances behind a load balancer need a shared store to refuse a replay across them.
+A BankID signature is accepted only while it is fresh: the OCSP response's `producedAt` (the signing time) must be at most `swish.bankid.max-signature-age` old (default 15 minutes) and, like the entry's `thisUpdate`, no more than 5 minutes in the future. BankID's OCSP responses carry no `nextUpdate` (the production example above has none), so this is the only age limit. A signature whose OCSP response was produced before the service started is refused as well (`BANKID_SIGNATURE_BEFORE_START`, since 1.9.0): the record of used signatures is empty at start, and until 1.8.0 a restart made every signature of the last 15 minutes usable again for its whole count. After a restart the signatory signs anew. A signature authorises `count` issuances: `verifyAndIssue` uses one just before issuing, and an issuance beyond the count is refused with `REJECTED_BANKID_ALREADY_USED`. The record of used signatures is held in memory for as long as the signature is fresh; several instances behind a load balancer need a shared store to refuse a replay across them.
 
-The mandate sits in data the signatory never sees, so further checks apply (`BankIdConsentPolicy`). The BankID relying party, whose organisation number is in `srvInfo` inside the signed data, must be listed in `swish.bankid.allowed-relying-parties` (`BANKID_RELYING_PARTY_NOT_ALLOWED`). And `usrVisibleData`, the text the signatory approved, must contain the request's organisation number (with or without hyphen), its Swish number and the mandate's count in parentheses (`BANKID_VISIBLE_TEXT_MISMATCH`). The wording is otherwise free; the mandate text in the response example above satisfies it. Since 1.8.0 the signature must also be that of a signing order and not of an identification, which can show the holder a text as well: `clientInfo/funcId` inside the signed data must be `Signing` (`BANKID_NOT_A_SIGNING_ACT`) and the signatory's certificate must assert the nonRepudiation key usage (`BANKID_NOT_A_SIGNING_KEY`); `swish.bankid.require-signing-act=false` switches both off. The value `Signing` and the key usage are those of the signature format as FriBID documents it (https://fribid.se/dev-docs/signature-format.html). BankID hands out its own specification of the signature on request, and the check has not been run against a production signature (`CROSS_REFERENCE.md`, GAP list). A missing `usrNonVisibleData`, or a mandate for a different organisation number or Swish number, is rejected with `BANKID_NOT_BOUND_TO_REQUEST`.
+The mandate sits in data the signatory never sees, so further checks apply (`BankIdConsentPolicy`). The BankID relying party, whose organisation number is in `srvInfo` inside the signed data, must be listed in `swish.bankid.allowed-relying-parties` (`BANKID_RELYING_PARTY_NOT_ALLOWED`). And `usrVisibleData`, the text the signatory approved, must be the mandate text for the request and nothing else (`BANKID_VISIBLE_TEXT_MISMATCH`). The text is `swish.bankid.visible-text-template` with the request's organisation number at `<organisationsnummer>`, its Swish number at `<Swish-nummer>` and the mandate's count at `<antal>`; unless set, three lines:
+
+```
+Fullmakt för Swish-certifikat
+Organisationsnummer <organisationsnummer>, Swish-nummer <Swish-nummer>
+Högst <antal> certifikat
+```
+
+The relying party sends exactly this as the BankID sign order's `userVisibleData` (UTF-8, base64, line breaks as LF or CR LF). The organisation number may be written with a hyphen before its last four digits, and a 12-digit number that starts with 16 as its ten digits; every other character has to match, and a template that lacks one of the three placeholders stops the start. *(Changed in 1.9.0. Until 1.8.0 the text only had to contain the organisation number, the Swish number and the count in parentheses somewhere, with the wording free: the party that started the order could put the three values into a text about something else, an approval of a log-in for instance, and the signature was a mandate.)* Since 1.8.0 the signature must also be that of a signing order and not of an identification, which can show the holder a text as well: `clientInfo/funcId` inside the signed data must be `Signing` (`BANKID_NOT_A_SIGNING_ACT`) and the signatory's certificate must assert the nonRepudiation key usage (`BANKID_NOT_A_SIGNING_KEY`); `swish.bankid.require-signing-act=false` switches both off. The value `Signing` and the key usage are those of the signature format as FriBID documents it (https://fribid.se/dev-docs/signature-format.html). BankID hands out its own specification of the signature on request, and the check has not been run against a production signature (`CROSS_REFERENCE.md`, GAP list). A missing `usrNonVisibleData`, or a mandate for a different organisation number or Swish number, is rejected with `BANKID_NOT_BOUND_TO_REQUEST`.
 
 Who calls is checked as well (`CallerPolicy`). The API is called with mTLS, with the company's transport certificate (Swish number 123…) or the technical supplier's (987…). Both carry the number in CN and the organisation number in O, as in the requests in `examples/` (`C=SE, O=5569743098, CN=1231015932`). A 123 certificate may only request certificates for its own Swish number and organisation number; a 987 certificate only for requests whose BankID order it started as relying party. Any other certificate, or none, is refused (`CALLER_NOT_BOUND`, `CALLER_CERTIFICATE_MISSING`). The chain and validity of the certificate are checked by the TLS layer (`server.ssl.client-auth=need`, the Swish CA in the trust store); `CallerPolicy` reads the identity the handshake established.
 
@@ -522,7 +537,7 @@ vmware.vscode-boot-dev-pack
 
 ```bash
 mvn clean package
-java -jar target/hsm-1.8.0.jar
+java -jar target/hsm-1.9.0.jar
 ```
 
 **Swagger UI** is off in every profile except `dev` (`application-dev.yaml`); the
@@ -535,7 +550,7 @@ resources are not mapped (`spring.web.resources.add-mappings=false`) and
 `application-dev.yaml` names the pinned version. Locally:
 
 ```bash
-java -jar target/hsm-1.8.0.jar --spring.profiles.active=dev
+java -jar target/hsm-1.9.0.jar --spring.profiles.active=dev
 # http://localhost:8080/swagger-ui.html   http://localhost:8080/v3/api-docs
 ```
 

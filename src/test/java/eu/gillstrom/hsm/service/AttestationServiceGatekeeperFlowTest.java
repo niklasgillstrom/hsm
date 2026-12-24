@@ -1,7 +1,7 @@
 package eu.gillstrom.hsm.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import eu.gillstrom.hsm.gatekeeper.GatekeeperClient;
 import eu.gillstrom.hsm.gatekeeper.GatekeeperKeyRegistry;
 import eu.gillstrom.hsm.gatekeeper.IssuanceConfirmRequest;
@@ -44,10 +44,10 @@ class AttestationServiceGatekeeperFlowTest {
     private static final String ORG = "5569743098";
     private static final String SWISH = "1231015932";
 
-    /** A mandate text naming this request's organisation, Swish number and count, as BankIdConsentPolicy requires. */
+    /** The mandate text for this request's organisation, Swish number and count, as BankIdConsentPolicy requires it. */
     private static String mandateText(int count) {
-        return "Testbolaget AB (556974-3098) ger harmed Teknisk leverantor AB fullmakt att hamta (" + count
-                + ") Swish-certifikat for Swish-nummer 1231015932.";
+        return "Fullmakt f\u00f6r Swish-certifikat\nOrganisationsnummer 5569743098, Swish-nummer 1231015932\n"
+                + "H\u00f6gst " + count + " certifikat";
     }
     /** The fixture's BankID relying party (srvInfo serialNumber). */
     private static final BankIdConsentPolicy TEST_CONSENT_POLICY = new BankIdConsentPolicy("5566778899");
@@ -133,7 +133,8 @@ class AttestationServiceGatekeeperFlowTest {
         assertThat(r.getCertificate().getIssuerDn()).isEqualTo(issued.getIssuerX500Principal().getName());
         assertThat(r.getErrors()).singleElement().asString()
                 .endsWith("The certificate is not included in this response: it must not be delivered before "
-                        + "the loop is closed, and is revoked if it cannot be.");
+                        + "the loop is closed. Nothing revokes it by itself: if the loop cannot be closed, the "
+                        + "operator has to have it revoked at the issuer.");
     }
 
     @Test
@@ -339,6 +340,10 @@ class AttestationServiceGatekeeperFlowTest {
     }
 
     private AttestationService service(String countryCode) {
+        return service(countryCode, issuance);
+    }
+
+    private AttestationService service(String countryCode, eu.gillstrom.hsm.issuance.IssuanceClient issuer) {
         return new AttestationService(
                 new BankIdService(fx.anchors()),
                 new SecurosysVerifier(),
@@ -354,19 +359,65 @@ class AttestationServiceGatekeeperFlowTest {
                         SignatoryRightsVerifier.Result.authorised("test"),
                 gatekeeper,
                 new ReceiptVerifier(registry),
-                issuance,
+                issuer,
                 KeyPolicy.defaults(),
                 TEST_CONSENT_POLICY,
                 CallerPolicy.off(),
                 countryCode);
     }
 
+    /**
+     * The gatekeeper refuses a confirmation of non-issuance without a reason
+     * (1.9.0), and the reason of a failed issuance is the failure's message,
+     * which can be absent. Until 1.8.0 it was sent as it was.
+     */
+    @Test
+    @EnabledIf("yubicoFixturePresent")
+    void aFailedIssuanceIsConfirmedAsNotIssuedWithAReasonWhateverTheFailureSays() throws Exception {
+        String[] messages = {null, "  ", "the CA is closed", "x".repeat(1025)};
+        String[] sent = {"ISSUANCE_FAILED", "ISSUANCE_FAILED", "the CA is closed", "x".repeat(1024)};
+        for (int i = 0; i < messages.length; i++) {
+            String message = messages[i];
+            setUp();
+            IssuanceResponse r = service("SE", (request, verificationId) -> {
+                throw new eu.gillstrom.hsm.issuance.IssuanceException(message);
+            }).verifyAndIssue(signingRequest());
+
+            assertThat(r.isIssued()).isFalse();
+            assertThat(r.getStage()).isEqualTo(IssuanceResponse.Stage.REJECTED_ISSUANCE_FAILED);
+            assertThat(r.getErrors()).as("the caller is given the same reason").containsExactly(sent[i]);
+            assertThat(gatekeeper.lastConfirm.isIssued()).isFalse();
+            assertThat(gatekeeper.lastConfirm.getNonIssuanceReason()).as("failure message %s", i).isEqualTo(sent[i]);
+            assertThat(gatekeeper.lastConfirm.getSigningCertificatePem()).isNull();
+        }
+        assertThat(AttestationService.NO_REASON_GIVEN).isEqualTo("ISSUANCE_FAILED");
+        assertThat(AttestationService.MAX_REASON_LENGTH).as("what the gatekeeper accepts").isEqualTo(1024);
+        assertThat(AttestationService.nonIssuanceReason("y".repeat(1024))).hasSize(1024);
+        assertThat(AttestationService.nonIssuanceReason("")).isEqualTo("ISSUANCE_FAILED");
+    }
+
+    /** The certificate the gatekeeper is given names the customer of the request (1.9.0). */
+    @Test
+    @EnabledIf("yubicoFixturePresent")
+    void theConfirmedCertificateNamesTheCustomerOfTheRequest() throws Exception {
+        IssuanceResponse r = service("SE").verifyAndIssue(signingRequest());
+
+        assertThat(r.getStage()).isEqualTo(IssuanceResponse.Stage.VERIFIED_ISSUED_AND_CONFIRMED);
+        X509Certificate confirmed = (X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509")
+                .generateCertificate(new java.io.ByteArrayInputStream(
+                        gatekeeper.lastConfirm.getSigningCertificatePem().getBytes(StandardCharsets.UTF_8)));
+        assertThat(confirmed.getSubjectX500Principal().getName())
+                .isEqualTo("CN=" + SWISH + ",O=" + ORG + ",C=SE");
+        assertThat(gatekeeper.lastConfirm.getSwishNumber()).isEqualTo(SWISH);
+        assertThat(gatekeeper.lastConfirm.getOrganisationNumber()).isEqualTo(ORG);
+    }
+
     private CertificateRequest signingRequest() throws Exception {
         JsonNode n = MAPPER.readTree(Files.readString(YUBICO_REQUEST));
-        String csrPem = n.get("csr").asText();
+        String csrPem = n.get("csr").asString();
         List<String> chain = new ArrayList<>();
         for (JsonNode c : n.get("attestationCertChain")) {
-            chain.add(c.asText());
+            chain.add(c.asString());
         }
         String signature = fx.signedResponseBoundTo(mandateText(1),
                 new BankIdService.Mandate(ORG, SWISH, 1).canonical());
@@ -374,7 +425,7 @@ class AttestationServiceGatekeeperFlowTest {
         CertificateRequest r = new CertificateRequest();
         r.setCsr(csrPem);
         r.setCertificateType(CertificateType.SIGNING);
-        r.setHsmVendor(n.get("hsmVendor").asText());
+        r.setHsmVendor(n.get("hsmVendor").asString());
         r.setAttestationCertChain(chain);
         r.setOrganisationNumber(ORG);
         r.setSwishNumber(SWISH);

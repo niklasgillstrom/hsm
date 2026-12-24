@@ -95,6 +95,19 @@ Activate via `swish.signatory-rights.mode=<your-adapter>`. The default fail-clos
 
 The reference verifier validates the XML-DSig structure that comes back from a real BankID flow, so the cryptographic-validation layer is reusable; only the BankID-API integration is FE-specific.
 
+Whoever starts the BankID sign order, in the reference flow the technical supplier, has two things to get right *(1.9.0)*:
+
+- **The text shown to the signatory** (`userVisibleData`) is the mandate text for the request and nothing else: `swish.bankid.visible-text-template` with the organisation number, the Swish number and the number of certificates filled in, by default
+
+  ```
+  Fullmakt för Swish-certifikat
+  Organisationsnummer <organisationsnummer>, Swish-nummer <Swish-nummer>
+  Högst <antal> certifikat
+  ```
+
+  Any other wording is refused with `BANKID_VISIBLE_TEXT_MISMATCH`. The FE publishes its template to the technical suppliers it accepts; `BankIdConsentPolicy.visibleTextFor(…)` gives the text for a request.
+- **The signature is made after this service started** and is at most 15 minutes old. One from before a restart is refused with `BANKID_SIGNATURE_BEFORE_START`: the record of used signatures does not survive a restart, so the signatory signs anew.
+
 ### 3.3 Issuing CA (`IssuanceClient` / replacement for `MockIssuanceClient`)
 
 The mock `MockIssuanceClient` signs CSRs with an ephemeral in-process test CA. Production: wire the FE's actual CA — common patterns are:
@@ -103,7 +116,7 @@ The mock `MockIssuanceClient` signs CSRs with an ephemeral in-process test CA. P
 - **Microsoft AD CS** via DCOM / certreq.
 - **Custom in-house CA** — direct PKCS#11 access to the CA's signing HSM.
 
-Replace `MockIssuanceClient` with an `IssuanceClient` implementation that takes the `CertificateRequest` (carrying the CSR) + verificationId and returns the signed cert as an `IssuedCertificate`. `IssuedCertificate.certificatePem` must carry the issued certificate: `AttestationService` sends it to the gatekeeper at confirm. The verificationId must be retained alongside the cert in the FE's issuance record (DORA Article 28(6)).
+Replace `MockIssuanceClient` with an `IssuanceClient` implementation that takes the `CertificateRequest` (carrying the CSR) + verificationId and returns the signed cert as an `IssuedCertificate`. The certificate's subject has to name the customer of the request, as Getswish issues a Swish customer certificate: `C=SE, O=<organisation number>, CN=<Swish number>`, with exactly one `O` and one `CN`. gatekeeper 1.9.0 compares the two numbers with the verification and registers no certificate that names another customer (`ANOMALY_CUSTOMER_MISMATCH`). A key gets one certificate for a Swish number: a request for a key and Swish number that already have one is refused by the gatekeeper at verify (409 `KEY_ALREADY_REGISTERED`), so a renewal starts with a new key in the HSM. `IssuedCertificate.certificatePem` must carry the issued certificate: `AttestationService` sends it to the gatekeeper at confirm. The verificationId must be retained alongside the cert in the FE's issuance record (DORA Article 28(6)).
 
 ---
 
@@ -114,11 +127,13 @@ Replace `MockIssuanceClient` with an `IssuanceClient` implementation that takes 
 | `SWISH_GATEKEEPER_MODE` | Gatekeeper client backend | `http` |
 | `SWISH_GATEKEEPER_URL` | NCA's published gatekeeper URL | `https://gatekeeper.fi.se:8443` (or jurisdictional equivalent) |
 | `SWISH_GATEKEEPER_COUNTRY_CODE` | ISO-3166-1 alpha-2 jurisdiction code | `SE` (or relevant Member State) |
-| `SWISH_GATEKEEPER_TIMEOUT_MS` | RPC timeout | `5000` (or higher for cross-border traffic) |
+| `SWISH_GATEKEEPER_TIMEOUT_MS` | Time for one call, from connecting to the last byte of the answer *(since 1.9.0; until then to the response headers)* | `5000` (or higher for cross-border traffic) |
 | `SWISH_GATEKEEPER_TRUSTED_KEYS` | Newline- or comma-separated PEMs of NCA gatekeeper signing certs that this FE accepts | The NCA's published certificate from `GET /v1/gatekeeper/keys` |
 | `SWISH_SIGNATORY_RIGHTS_MODE` | Signatory-rights adapter | The FE's custom adapter name; **must not stay at `fail-closed`** in production |
 | `SWISH_CALLER_BINDING` | Bind the caller's transport certificate to the request (`CallerPolicy`) | `required` (the default), with `SERVER_SSL_CLIENT_AUTH=need` and the Swish CA in `server.ssl.trust-store` |
 | `SWISH_ISSUANCE_MODE` | CA backend | The FE's custom integration; **must not stay at `mock`** in production |
+| `SWISH_BANKID_VISIBLE_TEXT_TEMPLATE` | The mandate text the signatory has to have approved (`swish.bankid.visible-text-template`, since 1.9.0), with `<organisationsnummer>`, `<Swish-nummer>` and `<antal>` | Empty (the built-in three lines, §3.2), or the FE's own wording with the three placeholders |
+| `SWISH_RATE_LIMIT_CAPACITY` / `SWISH_RATE_LIMIT_PERIOD_SECONDS` | Requests per caller before 429 (`swish.limits.rate.*`, since 1.9.0); the caller is the TLS client certificate, or without one the peer address | `60` / `60` (the defaults), or what the FE's technical suppliers need |
 | `SWISH_KEY_POLICY_REQUIRE_FIPS_APPROVED_MODE` | Require an attested FIPS-approved flag (since 1.7.0) | `false` (default) unless every signing key must come from an attestation stating FIPS-approved mode: only a YubiHSM 2 attestation with the flag can meet it, the reference YubiHSM 2 carries none, and every other vendor is refused (`FIPS_MODE_NOT_IN_ATTESTATION_FORMAT`) |
 | `SWISH_TRUST_ANCHOR_<KEY>` | PEM file replacing a pinned trust anchor (`swish.trust-anchors.<key>`, since 1.7.0); `<KEY>` is `YUBICO`, `SECUROSYS`, `MARVELL`, `GOOGLE_OWNER`, `THALES`, `CRYPTO4A`, `FORTANIX` or `ENTRUST` | Empty (pinned anchor), or the root the FE obtained from the manufacturer; a file that is not of the pinned anchor's form stops start-up. Not tested as environment variables (README, "Replacing a trust anchor") |
 
@@ -163,6 +178,9 @@ If the gatekeeper RPC times out or returns an error during `verify`, the FE **mu
 If the FE's CA issues the certificate but then `gatekeeper.confirm` fails (e.g., public-key mismatch detected by the gatekeeper, or transient network failure), the FE has issued a cert that is not closed in the gatekeeper's loop. Recovery procedure:
 
 - **Public-key mismatch** — the issued cert's public key does not match the attested key. This is an integrity failure: revoke the cert immediately, alert FE operations, surface to NCA. The cert MUST NOT be delivered to the TL.
+- **Another customer in the certificate, or a second certificate for the key** *(gatekeeper 1.9.0)* — the gatekeeper answers 409 with `ANOMALY_CUSTOMER_MISMATCH` when the certificate's subject does not name the customer of the verification, and with `ANOMALY_CERTIFICATE_ALREADY_REGISTERED` when the key already has a certificate for the Swish number. hsm reports either as `ISSUED_BUT_GATEKEEPER_CONFIRM_FAILED` with the gatekeeper's answer quoted. Neither is transient: do not retry, revoke the cert, and correct the CA integration (§3.3).
+
+Nothing in hsm revokes a certificate. Revoking is done by the operator at the issuing CA.
 - **Transient network failure** — retry `confirm` indefinitely until acknowledged. Do not deliver the cert to the TL until `confirm` completes. The FE may retain the issued cert in escrow for a bounded window before treating the failure as terminal and revoking.
 
 The audit record (`IssuanceResponse`) keeps the gatekeeper's confirmation with its signature and signing certificate since 1.8.0 (`confirmResponse.signatureBase64`, `confirmResponse.signingCertificatePem`), so `ReceiptVerifier.verifyConfirmation` can be run on it again from the record alone (`IssuanceConfirmResponseSummary.toConfirmResponse()`), as `verify` can on the receipt. Until 1.7.0 the record said the loop was closed without the signature that showed who had said so.
@@ -199,6 +217,9 @@ Before the FE's first production traffic:
 - [ ] `swish.signatory-rights.mode` is set to the FE's custom adapter (NOT `fail-closed`, NOT `mock-registry`)
 - [ ] `swish.issuance.mode` is set to the FE's custom CA integration (NOT `mock`)
 - [ ] BankID integration is connected to the FE's contracted BankID provider
+- [ ] Every accepted technical supplier shows the signatory the mandate text of `swish.bankid.visible-text-template` and nothing else (§3.2)
+- [ ] The CA integration issues each certificate as `C=SE, O=<organisation number>, CN=<Swish number>` (§3.3)
+- [ ] `swish.limits.rate.capacity` fits the accepted technical suppliers' traffic (§4)
 - [ ] FE's issuance record schema captures all the fields in Section 5 with at least 5-year retention
 - [ ] `verify` failure returns 503 to the TL; alert pipeline is configured
 - [ ] `confirm` failure recovery procedure is documented and exercised

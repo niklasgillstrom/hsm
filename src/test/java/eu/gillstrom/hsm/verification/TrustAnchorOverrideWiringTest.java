@@ -1,6 +1,6 @@
 package eu.gillstrom.hsm.verification;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -62,7 +62,7 @@ class TrustAnchorOverrideWiringTest {
         assertThat(test.isValid()).isTrue();
 
         JsonNode fixture = TrustAnchorsTest.fixture("/fixtures/yubico/request.json");
-        PublicKey realKey = TrustAnchorsTest.csrKey(fixture.get("csr").asText());
+        PublicKey realKey = TrustAnchorsTest.csrKey(fixture.get("csr").asString());
         YubicoVerifier.YubicoAttestationResult real = bean.verifyYubicoAttestation(
                 TrustAnchorsTest.texts(fixture.get("attestationCertChain")), realKey);
         assertThat(real.isChainValid()).isFalse();

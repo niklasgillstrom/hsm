@@ -175,7 +175,7 @@ public class AttestationService {
                 return IssuanceResponse.issuedTransportNotSupervised(local, cert);
             } catch (IssuanceException e) {
                 log.warn("Issuance failed for TRANSPORT request: {}", e.getMessage());
-                return IssuanceResponse.rejectedIssuance(local, null, e.getMessage());
+                return IssuanceResponse.rejectedIssuance(local, null, nonIssuanceReason(e.getMessage()));
             }
         }
 
@@ -250,8 +250,13 @@ public class AttestationService {
                     verifyReceipt.getVerificationId(), e.getMessage());
             // Best-effort: notify gatekeeper that we did NOT issue, so its
             // registry can move into VERIFIED_NOT_ISSUED rather than dangling.
-            safeConfirmNonIssuance(verifyReceipt, e.getMessage(), request);
-            return IssuanceResponse.rejectedIssuance(local, verifyReceipt, e.getMessage());
+            // The same reason goes to the gatekeeper and to the caller. A
+            // failure without a message made the answer below fail with a
+            // NullPointerException until 1.8.0, after the gatekeeper had
+            // been told.
+            String reason = nonIssuanceReason(e.getMessage());
+            safeConfirmNonIssuance(verifyReceipt, reason, request);
+            return IssuanceResponse.rejectedIssuance(local, verifyReceipt, reason);
         }
 
         // Phase 4: gatekeeper confirm.
@@ -473,7 +478,7 @@ public class AttestationService {
                     .issued(false)
                     .signingCertificatePem(null)
                     .timestamp(DateTimeFormatter.ISO_INSTANT.format(java.time.Instant.now()))
-                    .nonIssuanceReason(reason)
+                    .nonIssuanceReason(nonIssuanceReason(reason))
                     .swishNumber(request.getSwishNumber())
                     .organisationNumber(request.getOrganisationNumber())
                     .build();
@@ -482,6 +487,24 @@ public class AttestationService {
             log.warn("Best-effort non-issuance confirm to gatekeeper also failed "
                     + "(verificationId={}): {}", verifyReceipt.getVerificationId(), e.getMessage());
         }
+    }
+
+    /** What stands in for a reason the failure did not give. */
+    static final String NO_REASON_GIVEN = "ISSUANCE_FAILED";
+
+    /** The longest reason sent: the gatekeeper accepts no more and stores it in its registry. */
+    static final int MAX_REASON_LENGTH = 1024;
+
+    /**
+     * The reason sent with {@code issued=false}. The gatekeeper refuses a
+     * confirmation of non-issuance without one (1.9.0), and the reason of a
+     * failed issuance is an exception's message, which can be absent.
+     */
+    static String nonIssuanceReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return NO_REASON_GIVEN;
+        }
+        return reason.substring(0, Math.min(reason.length(), MAX_REASON_LENGTH));
     }
 
     private static PublicKey parseCsrPublicKey(String csrPem) throws Exception {

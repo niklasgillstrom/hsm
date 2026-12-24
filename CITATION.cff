@@ -48,11 +48,14 @@ abstract: >-
   profile, a Securosys attestation in which a value is not where the format
   puts it, and a receipt signature algorithm outside seven named ones; PIT
   detects every mutant of the 1.8.0 code as well.
+  Version 1.9.0 moves to the dependency versions current in December 2026,
+  replaces Jackson 2 with Jackson 3, and bounds each call to the gatekeeper
+  in time and size.
   Companions: gatekeeper (NCA-operated certificate-issuance gate and
   settlement-time signature verification) and railgate (central-bank
   settlement-rail enforcement).
-version: "1.8.0"
-date-released: "2026-11-10"
+version: "1.9.0"
+date-released: "2026-12-24"
 license: MIT
 repository-code: "https://github.com/niklasgillstrom/hsm"
 authors:

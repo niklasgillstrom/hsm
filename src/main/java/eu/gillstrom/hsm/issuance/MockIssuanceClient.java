@@ -136,7 +136,7 @@ public class MockIssuanceClient implements IssuanceClient {
     public IssuedCertificate issue(CertificateRequest request, String verifyReceiptId) {
         try {
             PublicKey csrPublicKey = parseCsrPublicKey(request.getCsr());
-            X500Name subject = new X500Name("CN=mock-issued, O=hsm, L=test");
+            X500Name subject = customerSubject(request);
             BigInteger serial = BigInteger.valueOf(System.currentTimeMillis())
                     .shiftLeft(16).or(BigInteger.valueOf(new SecureRandom().nextInt(65535)));
             Instant now = Instant.now();
@@ -166,6 +166,28 @@ public class MockIssuanceClient implements IssuanceClient {
         } catch (Exception e) {
             throw new IssuanceException("Mock issuance failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * The subject of a Swish customer certificate as Getswish issues it:
+     * {@code C=SE, O=<organisation number>, CN=<Swish number>} (1.9.0). The
+     * gatekeeper compares the two numbers with those of the verification
+     * when the certificate is confirmed, so a certificate under any other
+     * subject is not registered. Until 1.8.0 every certificate was issued as
+     * {@code CN=mock-issued, O=hsm, L=test}.
+     */
+    static X500Name customerSubject(CertificateRequest request) {
+        String organisationNumber = request.getOrganisationNumber();
+        String swishNumber = request.getSwishNumber();
+        if (organisationNumber == null || organisationNumber.isBlank()
+                || swishNumber == null || swishNumber.isBlank()) {
+            throw new IllegalArgumentException("the request names no organisation number or no Swish number");
+        }
+        return new org.bouncycastle.asn1.x500.X500NameBuilder(org.bouncycastle.asn1.x500.style.BCStyle.INSTANCE)
+                .addRDN(org.bouncycastle.asn1.x500.style.BCStyle.C, "SE")
+                .addRDN(org.bouncycastle.asn1.x500.style.BCStyle.O, organisationNumber)
+                .addRDN(org.bouncycastle.asn1.x500.style.BCStyle.CN, swishNumber)
+                .build();
     }
 
     private static X509Certificate buildCa(KeyPair kp) throws Exception {
